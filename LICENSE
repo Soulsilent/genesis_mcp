@@ -19,13 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Third-party notice:
-This license covers the source code in this repository only. Genesis CAM is a
-commercial product of its vendor; documentation, manuals, vendor PDFs and any
-internal reference material are not distributed by this repository and are not
-covered by this license. The Genesis INFO catalog in
-`genesis_info_catalog_data.py` is a factual summary compiled from a printed
-manual, maintained for interoperability purposes.

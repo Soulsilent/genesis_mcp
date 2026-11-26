@@ -245,7 +245,7 @@ Socket 模式通过 Gateway 在目标 Genesis 内运行服务脚本，本机曾�
 
 ## 许可证
 
-本项目源代码采用 **MIT License**（见 [LICENSE](LICENSE)），Copyright (c) 2026 Soulsilent。
+本项目源代码采用 **MIT License**（见 [LICENSE](LICENSE)），Copyright (c) 2026 Soulsilent；第三方商标与资料声明见 [NOTICE](NOTICE)。
 
 许可范围仅限本仓库源码。Genesis CAM 是厂商的商业产品；本仓库不分发任何厂商文档、手册或内部资料，`genesis_info_catalog_data.py` 中的目录是为互操作而整理的事实性摘要。
 

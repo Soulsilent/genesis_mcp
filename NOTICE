@@ -1,0 +1,11 @@
+Third-party notice
+
+This repository's MIT license (see LICENSE) covers the source code in this
+repository only.
+
+- Genesis CAM is a commercial product of its vendor. This repository does not
+  distribute vendor manuals, vendor PDFs, or internal reference material.
+- The Genesis INFO catalog in `genesis_info_catalog_data.py` is a factual
+  summary compiled from a printed manual, maintained for interoperability
+  purposes.
+- Third-party trademarks and product names belong to their respective owners.
