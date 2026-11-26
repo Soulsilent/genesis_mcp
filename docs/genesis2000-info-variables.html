@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Genesis 2000 INFO 内定变量中文说明</title>
+<style>
+:root {
+  --bg: #0f1720; --panel: #16212c; --panel-2: #1d2b38; --line: #2b3d4d;
+  --text: #dbe6f0; --muted: #93a6b8; --accent: #4fb3d9; --accent-2: #f0a35e;
+  --code-bg: #0b1219; --ok: #6fcf97; --warn: #f2c14e;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.7 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+header.hero {
+  padding: 34px 28px 26px; border-bottom: 1px solid var(--line);
+  background: linear-gradient(160deg, #132433 0%, #0f1720 70%);
+}
+header.hero h1 { margin: 0 0 8px; font-size: 26px; letter-spacing: .5px; }
+header.hero p { margin: 0; color: var(--muted); }
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 16px; }
+.toolbar input[type=search] {
+  flex: 1 1 280px; min-width: 220px; padding: 9px 12px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--text); outline: none;
+}
+.toolbar input[type=search]:focus { border-color: var(--accent); }
+.toolbar .hint { color: var(--muted); font-size: 12px; }
+.layout { display: flex; align-items: flex-start; }
+nav.side {
+  position: sticky; top: 0; flex: 0 0 232px; max-height: 100vh; overflow: auto;
+  padding: 18px 14px; border-right: 1px solid var(--line); font-size: 14px;
+}
+nav.side a { display: block; color: var(--muted); text-decoration: none; padding: 5px 8px; border-radius: 6px; }
+nav.side a:hover { color: var(--text); background: var(--panel-2); }
+nav.side .chipbar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+nav.side .chip { font-size: 12px; color: var(--accent); border: 1px solid var(--line); padding: 2px 7px; border-radius: 999px; }
+main { flex: 1 1 auto; min-width: 0; padding: 26px 30px 80px; }
+section { margin-bottom: 42px; scroll-margin-top: 14px; }
+h2 { font-size: 21px; margin: 0 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 17px; margin: 22px 0 10px; color: #cfe4f2; }
+h4 { font-size: 15px; margin: 0 0 8px; color: var(--accent-2); }
+p { margin: 10px 0; }
+code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; color: #a8d8ea; font-size: 13px; }
+pre.code {
+  background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px;
+  padding: 12px 14px; overflow: auto; font-size: 13px; line-height: 1.55;
+}
+pre.code code { background: none; padding: 0; color: #c9e6f2; }
+pre.code.out code { color: #b9d8b9; }
+.output-label { color: var(--muted); font-size: 12px; margin-top: 8px; }
+.table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+table.grid { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+table.grid th, table.grid td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; }
+table.grid thead th { background: var(--panel-2); color: #cfe4f2; position: sticky; top: 0; font-weight: 600; white-space: nowrap; }
+table.grid tbody tr:nth-child(even) { background: rgba(255,255,255,.018); }
+table.grid tbody tr:hover { background: rgba(79,179,217,.08); }
+td.params code, td.opts code { margin: 1px 2px; display: inline-block; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 8px 0 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.card .k { display: block; color: var(--muted); font-size: 12px; }
+.card .v { font-size: 14px; }
+.callout { background: rgba(79,179,217,.09); border-left: 3px solid var(--accent); padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 12px 0; }
+.callout.warn { background: rgba(242,193,78,.10); border-left-color: var(--warn); }
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+.example { margin: 16px 0 22px; }
+.entity-block { margin: 26px 0; }
+.badge { margin-left: 8px; font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
+.rules { padding-left: 20px; }
+.rules li { margin: 6px 0; }
+ul.toc-list { padding-left: 20px; }
+.muted { color: var(--muted); }
+.hidden { display: none !important; }
+mark { background: #3d5a73; color: #fff; border-radius: 3px; padding: 0 2px; }
+@media (max-width: 900px) {
+  nav.side { display: none; }
+  main { padding: 18px 14px 60px; }
+}
+@media print {
+  body { background: #fff; color: #111; }
+  nav.side, .toolbar { display: none; }
+  table.grid th, table.grid td { border-color: #bbb; }
+  pre.code { background: #f5f5f5; border-color: #ccc; }
+  pre.code code { color: #111; }
+  code { background: #f0f0f0; color: #0b4a63; }
+}
+</style>
+</head>
+<body>
+<header class="hero">
+  <h1>Genesis 2000 · INFO 内定变量中文说明</h1>
+  <p>整理自《第四章 GENESIS2000 内定变量》（刘才林，2008/3，28 页）· JSON 无关，可离线打开、可打印</p>
+  <div class="toolbar">
+    <input id="q" type="search" placeholder="搜索：实体、数据类别、参数、变量名（例如 gTOOLdrill_size）">
+    <span class="hint">约 150 个数据类别，输入即过滤表格行</span>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side">
+    <a href="#overview">文档概览</a><a href="#syntax">INFO 命令语法</a><a href="#params">参数详解</a><a href="#entities">实体与路径</a><a href="#datatypes">数据类别总表</a><a href="#naming">变量命名</a><a href="#examples">常用示例</a><a href="#scripts">脚本范例</a><a href="#quickref">变量速查</a><a href="#errata">勘误与要点</a><a href="#appendix">附录</a>
+    <div class="chipbar"><a class="chip" href="#ent-root">root</a><a class="chip" href="#ent-job">job</a><a class="chip" href="#ent-step">step</a><a class="chip" href="#ent-symbol">symbol</a><a class="chip" href="#ent-eda">eda</a><a class="chip" href="#ent-comp">comp</a><a class="chip" href="#ent-layer">layer</a><a class="chip" href="#ent-stackup">stackup</a><a class="chip" href="#ent-wheel">wheel</a><a class="chip" href="#ent-matrix">matrix</a><a class="chip" href="#ent-check">check</a><a class="chip" href="#ent-attributes">attributes</a><a class="chip" href="#ent-panel_classes">panel_classes</a><a class="chip" href="#ent-netlist">netlist</a><a class="chip" href="#ent-ncset">ncset</a><a class="chip" href="#ent-ncrset">ncrset</a><a class="chip" href="#ent-etset">etset</a><a class="chip" href="#ent-notes">notes</a><a class="chip" href="#ent-camtek-aoiset">camtek-aoiset</a><a class="chip" href="#ent-mania_aoiset">mania_aoiset</a></div>
+  </nav>
+  <main>
+    
+<section id="overview">
+  <h2>1. 文档概览</h2>
+  <div class="cards">
+    <div class="card"><span class="k">来源</span><span class="v">《第四章 GENESIS2000 内定变量》</span></div>
+    <div class="card"><span class="k">作者 / 年代</span><span class="v">刘才林，完成于 2008 年 3 月</span></div>
+    <div class="card"><span class="k">篇幅</span><span class="v">28 页，含 20 类实体、约 150 个数据类别</span></div>
+    <div class="card"><span class="k">整理方式</span><span class="v">PDF 文本提取 + 结构重组 + 现场实测勘误</span></div>
+  </div>
+  <p>Genesis 2000 在编程时大量依赖自身预先定义的变量：向变量名后追加不同参数，就能取得数据库中的内定值（如层的属性）。把这些内定值用于程序，可以让脚本更短、更通用、更有价值。本文档把原手册的命令语法、参数、实体与数据类别重新组织为可检索的对照表，并标注在国内现场（Genesis 10.05）验证过的差异。</p>
+  <div class="callout">
+    <strong>一句话模型：</strong>INFO 把数据库的一段内容导出成 shell 变量 —— <code>set g&lt;类别&gt;&lt;参数&gt; = 值/数组</code>，脚本读取这些变量即可完成自动化，而不用手工输入 Job/Step/层信息。
+  </div>
+</section>
+<section id="syntax">
+  <h2>2. INFO 命令语法</h2>
+  <pre class="code"><code>COM  info,args = -t &lt;type&gt; -e &lt;entity_path&gt; \
+      -d &lt;data type&gt; -p &lt;parameters&gt;, [-s serial_number]\
+      [-o options] -help\
+      out_file=&lt;file&gt;, write_mode=&lt;replace|append&gt;
+source &lt;file&gt;</code></pre>
+  <p>为书写方便，Genesis 在 <code>$GENESIS_DIR/sys/hooks/script_start.csh</code> 中预定义了别名 <code>DO_INFO</code>：</p>
+  <pre class="code"><code>alias DO_INFO 'set IFILE = /tmp/info.$$; \
+COM info,out_file=$IFILE,write_mode=replace,args= \!:* ; \
+source $IFILE; rm $IFILE'</code></pre>
+  <p>因此脚本里通常直接写 <code>DO_INFO -t matrix -e $JOB/matrix</code>，执行后 <code>gROWname</code> 等变量即可使用。若 DO_INFO 不可用，可按上面内容自行定义，或直接用 <code>COM info,out_file=...,args=...</code> 再 <code>source</code> 输出文件。</p>
+  <div class="callout warn">
+    <strong>在 MCP / 自动化环境中：</strong>本仓库的 Genesis MCP 工具 <code>run_genesis_info(args)</code> 直接传参，例如 <code>run_genesis_info("-t root -d JOBS_LIST")</code>，不需要也不能带 <code>COM info,</code> 前缀；工具会读取生成的文件并解析出 <code>set gVAR = ...</code> 的键值。
+  </div>
+</section>
+<section id="params">
+  <h2>3. 参数详解</h2>
+  <h3>3.1 顶层参数</h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>参数</th><th>含义</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="out_file INFO 结果写入的纯文本文件，如 /tmp/info"><td><code>out_file</code></td><td>输出文件路径</td><td>INFO 结果写入的纯文本文件，如 /tmp/info</td></tr><tr data-search="units inch 或 mm；省略时由 Genesis 默认决定"><td><code>units</code></td><td>输出单位</td><td>inch 或 mm；省略时由 Genesis 默认决定</td></tr><tr data-search="write_mode replace（覆盖）或 append（追加）"><td><code>write_mode</code></td><td>写入方式</td><td>replace（覆盖）或 append（追加）</td></tr><tr data-search="args 由 -t / -e / -d / -m / -p / -o / -s / -help 组合而成"><td><code>args</code></td><td>查询参数</td><td>由 -t / -e / -d / -m / -p / -o / -s / -help 组合而成</td></tr></tbody>
+  </table></div>
+  <h3>3.2 <code>args</code> 的 8 个子选项</h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>选项</th><th>含义</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="-t 实体类型 matrix、layer、step、job …（见&quot;实体类型&quot;一节）"><td><code>-t</code></td><td>实体类型</td><td>matrix、layer、step、job …（见&quot;实体类型&quot;一节）</td></tr><tr data-search="-e 实体路径 JOB/step/layer 等；root 不需要"><td><code>-e</code></td><td>实体路径</td><td>JOB/step/layer 等；root 不需要</td></tr><tr data-search="-d 数据类别 如 matrix 的 ROW、layer 的 TOOL"><td><code>-d</code></td><td>数据类别</td><td>如 matrix 的 ROW、layer 的 TOOL</td></tr><tr data-search="-m 输出方式 script（程序方式，输出 set gVAR = ...）或 display（显示方式）"><td><code>-m</code></td><td>输出方式</td><td>script（程序方式，输出 set gVAR = ...）或 display（显示方式）</td></tr><tr data-search="-p 数据参数 只要部分字段时使用，可用 + 组合多个参数"><td><code>-p</code></td><td>数据参数</td><td>只要部分字段时使用，可用 + 组合多个参数</td></tr><tr data-search="-o 数据选项 check 中多用（action、category、severity…），也用于 break_sr、select 等"><td><code>-o</code></td><td>数据选项</td><td>check 中多用（action、category、severity…），也用于 break_sr、select 等</td></tr><tr data-search="-s 序号 只取数组中的第 n 组"><td><code>-s</code></td><td>序号</td><td>只取数组中的第 n 组</td></tr><tr data-search="-help 帮助 输出该实体的帮助信息"><td><code>-help</code></td><td>帮助</td><td>输出该实体的帮助信息</td></tr></tbody>
+  </table></div>
+  <h3>3.3 <code>-m</code> 两种输出形态</h3>
+  <p>程序方式（<code>script</code>）输出可直接 source 的变量；显示方式（<code>display</code>）输出给人看的报告，更适合排查问题。</p>
+  <div class="split">
+    <pre class="code"><code>COM info,out_file=/tmp/info,args=-t matrix -e $JOB/matrix -m script
+set gNUM_ROWS = '13'
+set gNUM_COLS = '4'
+set gCOLcol       = ('1'    '2'     '3'    '4'    )
+set gCOLtype      = ('step' 'step'  'step' 'empty')
+set gCOLstep_name = ('pcs'  'panel' 'dd'   ''     )</code></pre>
+    <pre class="code"><code>COM info,out_file=/tmp/info,args=-t matrix -e $JOB/matrix -m display
+NUM_ROWS=13
+NUM_COLS=4
+COL[1]:col=1,type=step,step_name=pcs
+COL[2]:col=2,type=step,step_name=panel
+COL[3]:col=3,type=step,step_name=dd
+COL[4]:col=4,type=empty,step_name=""</code></pre>
+  </div>
+  <h3>3.4 <code>-p</code> 与 <code>-o</code>、<code>-s</code></h3>
+  <p><code>-p</code> 用于只取部分字段，多个参数可用 <code>+</code> 组合；<code>-o</code> 在 check 中几乎必用（<code>action</code> 指定 checklist 序号），也用于 <code>break_sr</code> / <code>select</code> / <code>break_feat</code>；<code>-s n</code> 只取数组中的第 n 组。</p>
+  <div class="split">
+    <pre class="code"><code># 只取基准点 X
+DO_INFO -t step -e $JOB/pcs -m display -d DATUM -p x
+DATUM :X = 0</code></pre>
+    <pre class="code"><code># 只取第 2 组刀具
+DO_INFO -t layer -e $JOB/pcs/drill -d TOOL -s 2
+set gTOOLnum   = ('2' )
+set gTOOLcount = ('10')</code></pre>
+  </div>
+</section>
+<section id="entities">
+  <h2>4. 实体类型（-t）与路径（-e）</h2>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>实体名</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="root 根实体（无需 -e 路径）"><td><code>root</code></td><td>根实体（无需 -e 路径）</td></tr><tr data-search="job 料号 Job"><td><code>job</code></td><td>料号 Job</td></tr><tr data-search="step Step"><td><code>step</code></td><td>Step</td></tr><tr data-search="layer 层 Layer"><td><code>layer</code></td><td>层 Layer</td></tr><tr data-search="matrix Matrix 矩阵"><td><code>matrix</code></td><td>Matrix 矩阵</td></tr><tr data-search="symbol Symbol 符号"><td><code>symbol</code></td><td>Symbol 符号</td></tr><tr data-search="comp 元件层 Comp"><td><code>comp</code></td><td>元件层 Comp</td></tr><tr data-search="eda 设计信息 EDA"><td><code>eda</code></td><td>设计信息 EDA</td></tr><tr data-search="notes 注记 Notes"><td><code>notes</code></td><td>注记 Notes</td></tr><tr data-search="check 分析报告 Check"><td><code>check</code></td><td>分析报告 Check</td></tr><tr data-search="attributes 属性 Attributes"><td><code>attributes</code></td><td>属性 Attributes</td></tr><tr data-search="ncset 钻孔输出 NC Set"><td><code>ncset</code></td><td>钻孔输出 NC Set</td></tr><tr data-search="ncrset 铣输出 NCR Set"><td><code>ncrset</code></td><td>铣输出 NCR Set</td></tr><tr data-search="etset 测试点 ET Set"><td><code>etset</code></td><td>测试点 ET Set</td></tr><tr data-search="stackup 叠板 Stackup"><td><code>stackup</code></td><td>叠板 Stackup</td></tr><tr data-search="wheel Wheel 文件"><td><code>wheel</code></td><td>Wheel 文件</td></tr><tr data-search="panel_classes 拼版精灵 Panel Class"><td><code>panel_classes</code></td><td>拼版精灵 Panel Class</td></tr><tr data-search="netlist 网络对比 Netlist"><td><code>netlist</code></td><td>网络对比 Netlist</td></tr><tr data-search="camtek-aoiset Camtek AOI 设置"><td><code>camtek-aoiset</code></td><td>Camtek AOI 设置</td></tr><tr data-search="mania_aoiset Mania AOI 设置"><td><code>mania_aoiset</code></td><td>Mania AOI 设置</td></tr></tbody>
+  </table></div>
+  <h3>4.1 各实体的路径写法</h3>
+  <p>root 是最高目录，无需 <code>-e</code>；其余实体都必须给出正确路径，否则 INFO 不知道要取哪一部分。</p>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>实体</th><th>路径（-e）</th><th>命令示例</th></tr></thead>
+    <tbody><tr data-search="root 无（root 为最高目录） -t root"><td><code>root</code></td><td><code>无（root 为最高目录）</code></td><td><code>-t root</code></td></tr><tr data-search="job $JOB -t job -e $JOB"><td><code>job</code></td><td><code>$JOB</code></td><td><code>-t job -e $JOB</code></td></tr><tr data-search="attributes $JOB -t attributes -e $JOB"><td><code>attributes</code></td><td><code>$JOB</code></td><td><code>-t attributes -e $JOB</code></td></tr><tr data-search="step $JOB/&lt;step&gt; -t step -e $JOB/pcs"><td><code>step</code></td><td><code>$JOB/&lt;step&gt;</code></td><td><code>-t step -e $JOB/pcs</code></td></tr><tr data-search="layer $JOB/&lt;step&gt;/&lt;layer&gt; -t layer -e $JOB/pcs/drill"><td><code>layer</code></td><td><code>$JOB/&lt;step&gt;/&lt;layer&gt;</code></td><td><code>-t layer -e $JOB/pcs/drill</code></td></tr><tr data-search="matrix $JOB/matrix -t matrix -e $JOB/matrix"><td><code>matrix</code></td><td><code>$JOB/matrix</code></td><td><code>-t matrix -e $JOB/matrix</code></td></tr><tr data-search="symbol $JOB/&lt;symbol&gt; -t symbol -e $JOB/shiyan"><td><code>symbol</code></td><td><code>$JOB/&lt;symbol&gt;</code></td><td><code>-t symbol -e $JOB/shiyan</code></td></tr><tr data-search="comp $JOB/&lt;step&gt;/&lt;layer&gt;/&lt;num&gt; -t comp -e $JOB/pcs/top/1"><td><code>comp</code></td><td><code>$JOB/&lt;step&gt;/&lt;layer&gt;/&lt;num&gt;</code></td><td><code>-t comp -e $JOB/pcs/top/1</code></td></tr><tr data-search="notes $JOB/&lt;step&gt;/&lt;layer&gt;/notes -t notes -e $JOB/pcs/drill/notes"><td><code>notes</code></td><td><code>$JOB/&lt;step&gt;/&lt;layer&gt;/notes</code></td><td><code>-t notes -e $JOB/pcs/drill/notes</code></td></tr><tr data-search="check $JOB/&lt;step&gt;/&lt;check&gt; -t check -e $JOB/step/check1"><td><code>check</code></td><td><code>$JOB/&lt;step&gt;/&lt;check&gt;</code></td><td><code>-t check -e $JOB/step/check1</code></td></tr><tr data-search="ncset $JOB/&lt;step&gt;/&lt;layer&gt;/&lt;ncset&gt; -t ncset -e $JOB/pcs/drill/dd"><td><code>ncset</code></td><td><code>$JOB/&lt;step&gt;/&lt;layer&gt;/&lt;ncset&gt;</code></td><td><code>-t ncset -e $JOB/pcs/drill/dd</code></td></tr><tr data-search="ncrset $JOB/&lt;step&gt;/&lt;layer&gt;/&lt;ncrset&gt; -t ncrset -e $JOB/$STEP/rout/ncrset"><td><code>ncrset</code></td><td><code>$JOB/&lt;step&gt;/&lt;layer&gt;/&lt;ncrset&gt;</code></td><td><code>-t ncrset -e $JOB/$STEP/rout/ncrset</code></td></tr><tr data-search="etset $JOB/&lt;step&gt;/&lt;etset&gt; -t etset -e $JOB/step/etsetname"><td><code>etset</code></td><td><code>$JOB/&lt;step&gt;/&lt;etset&gt;</code></td><td><code>-t etset -e $JOB/step/etsetname</code></td></tr><tr data-search="netlist $JOB/&lt;step&gt;/&lt;netlist&gt; -t netlist -e $JOB/step/netlistname"><td><code>netlist</code></td><td><code>$JOB/&lt;step&gt;/&lt;netlist&gt;</code></td><td><code>-t netlist -e $JOB/step/netlistname</code></td></tr><tr data-search="stackup $JOB/&lt;stackup&gt; -t stackup -e $JOB/stackup"><td><code>stackup</code></td><td><code>$JOB/&lt;stackup&gt;</code></td><td><code>-t stackup -e $JOB/stackup</code></td></tr><tr data-search="wheel $JOB/&lt;wheel&gt; -t wheel -e $JOB/xxx"><td><code>wheel</code></td><td><code>$JOB/&lt;wheel&gt;</code></td><td><code>-t wheel -e $JOB/xxx</code></td></tr><tr data-search="eda $JOB/&lt;step&gt; -t eda -e $JOB/step"><td><code>eda</code></td><td><code>$JOB/&lt;step&gt;</code></td><td><code>-t eda -e $JOB/step</code></td></tr><tr data-search="panel_classes $JOB -t panel_classes -e $JOB"><td><code>panel_classes</code></td><td><code>$JOB</code></td><td><code>-t panel_classes -e $JOB</code></td></tr></tbody>
+  </table></div>
+</section>
+<section id="datatypes">
+  <h2>5. 数据类别 / 参数 / 选项总表</h2>
+  <p>对应原手册第 17–28 页的“表 4-1”，按实体拆分并补上中文说明。表格可用页面顶部的搜索框过滤。</p>
+  
+<div class="entity-block" id="ent-root">
+  <h3><code>-t root</code><span class="badge">2 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="root EXISTS  JOBS_LIST 查询根级实体是否存在；带 JOBS_LIST 时返回料号清单（现场 10.05 用 -d JOBS_LIST 亦可用）"><td class="cat"><code>EXISTS</code></td><td class="params">—</td><td class="opts"><code>JOBS_LIST</code></td><td class="note">查询根级实体是否存在；带 JOBS_LIST 时返回料号清单（现场 10.05 用 -d JOBS_LIST 亦可用）</td></tr><tr data-search="root ATTR name val  根级属性"><td class="cat"><code>ATTR</code></td><td class="params"><code>name</code> · <code>val</code></td><td class="opts">—</td><td class="note">根级属性</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-job">
+  <h3><code>-t job</code><span class="badge">12 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="job STEPS_LIST   读取 Step 列表（返回 gSTEPS_LIST）"><td class="cat"><code>STEPS_LIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">读取 Step 列表（返回 gSTEPS_LIST）</td></tr><tr data-search="job SYMBOLS_LIST  with_dep 读取 Symbol 列表；with_dep 控制是否含依赖项"><td class="cat"><code>SYMBOLS_LIST</code></td><td class="params">—</td><td class="opts"><code>with_dep</code></td><td class="note">读取 Symbol 列表；with_dep 控制是否含依赖项</td></tr><tr data-search="job WHEELS_LIST   读取 Wheel 列表"><td class="cat"><code>WHEELS_LIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">读取 Wheel 列表</td></tr><tr data-search="job MATRIX_LIST   读取 Matrix 列表"><td class="cat"><code>MATRIX_LIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">读取 Matrix 列表</td></tr><tr data-search="job STACKUPS_LIST   读取叠板（Stackup）列表"><td class="cat"><code>STACKUPS_LIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">读取叠板（Stackup）列表</td></tr><tr data-search="job TEMPLATES_LIST   读取模板列表"><td class="cat"><code>TEMPLATES_LIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">读取模板列表</td></tr><tr data-search="job ATTR name val  读取属性名与属性值（gATTRname / gATTRval）"><td class="cat"><code>ATTR</code></td><td class="params"><code>name</code> · <code>val</code></td><td class="opts">—</td><td class="note">读取属性名与属性值（gATTRname / gATTRval）</td></tr><tr data-search="job FORMS_LIST   读取 Form 列表"><td class="cat"><code>FORMS_LIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">读取 Form 列表</td></tr><tr data-search="job FLOWS_LIST   读取 Flow 列表"><td class="cat"><code>FLOWS_LIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">读取 Flow 列表</td></tr><tr data-search="job CHANGES   读取“已修改但未保存”的内容（自由文本）"><td class="cat"><code>CHANGES</code></td><td class="params">—</td><td class="opts">—</td><td class="note">读取“已修改但未保存”的内容（自由文本）</td></tr><tr data-search="job IS_CHANGED   料号是否有未保存修改（yes / no）"><td class="cat"><code>IS_CHANGED</code></td><td class="params">—</td><td class="opts">—</td><td class="note">料号是否有未保存修改（yes / no）</td></tr><tr data-search="job EXISTS   料号是否存在"><td class="cat"><code>EXISTS</code></td><td class="params">—</td><td class="opts">—</td><td class="note">料号是否存在</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-step">
+  <h3><code>-t step</code><span class="badge">17 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="step DATUM x y  基准点坐标（gDATUMx / gDATUMy）"><td class="cat"><code>DATUM</code></td><td class="params"><code>x</code> · <code>y</code></td><td class="opts">—</td><td class="note">基准点坐标（gDATUMx / gDATUMy）</td></tr><tr data-search="step LIMITS xmin ymin xmax ymax  Step 内容坐标范围"><td class="cat"><code>LIMITS</code></td><td class="params"><code>xmin</code> · <code>ymin</code> · <code>xmax</code> · <code>ymax</code></td><td class="opts">—</td><td class="note">Step 内容坐标范围</td></tr><tr data-search="step NUM_SR   拼版（SR）种类数量"><td class="cat"><code>NUM_SR</code></td><td class="params">—</td><td class="opts">—</td><td class="note">拼版（SR）种类数量</td></tr><tr data-search="step SR step xa ya dx dy nx ny angle mirror flip xmin ymin xmax ymax  拼版信息：源 Step、基准点、阵列间距与数量、角度、镜像、范围"><td class="cat"><code>SR</code></td><td class="params"><code>step</code> · <code>xa</code> · <code>ya</code> · <code>dx</code> · <code>dy</code> · <code>nx</code> · <code>ny</code> · <code>angle</code> · <code>mirror</code> · <code>flip</code> · <code>xmin</code> · <code>ymin</code> · <code>xmax</code> · <code>ymax</code></td><td class="opts">—</td><td class="note">拼版信息：源 Step、基准点、阵列间距与数量、角度、镜像、范围</td></tr><tr data-search="step SR_LIMITS xmin ymin xmax ymax  拼版整体坐标范围"><td class="cat"><code>SR_LIMITS</code></td><td class="params"><code>xmin</code> · <code>ymin</code> · <code>xmax</code> · <code>ymax</code></td><td class="opts">—</td><td class="note">拼版整体坐标范围</td></tr><tr data-search="step NUM_REPEATS   拼版内的重复（PCS）数量"><td class="cat"><code>NUM_REPEATS</code></td><td class="params">—</td><td class="opts">—</td><td class="note">拼版内的重复（PCS）数量</td></tr><tr data-search="step REPEAT step xa ya angle mirror flip xmin ymin xmax ymax  每个 PCS 的排版信息"><td class="cat"><code>REPEAT</code></td><td class="params"><code>step</code> · <code>xa</code> · <code>ya</code> · <code>angle</code> · <code>mirror</code> · <code>flip</code> · <code>xmin</code> · <code>ymin</code> · <code>xmax</code> · <code>ymax</code></td><td class="opts">—</td><td class="note">每个 PCS 的排版信息</td></tr><tr data-search="step PROF_LIMITS xmin ymin xmax ymax  Profile 坐标范围"><td class="cat"><code>PROF_LIMITS</code></td><td class="params"><code>xmin</code> · <code>ymin</code> · <code>xmax</code> · <code>ymax</code></td><td class="opts">—</td><td class="note">Profile 坐标范围</td></tr><tr data-search="step PROF   Profile 逐点数据（自由文本）"><td class="cat"><code>PROF</code></td><td class="params">—</td><td class="opts">—</td><td class="note">Profile 逐点数据（自由文本）</td></tr><tr data-search="step ACTIVE_AREA xmin ymin xmax ymax  有效图形区域"><td class="cat"><code>ACTIVE_AREA</code></td><td class="params"><code>xmin</code> · <code>ymin</code> · <code>xmax</code> · <code>ymax</code></td><td class="opts">—</td><td class="note">有效图形区域</td></tr><tr data-search="step PROF_LENGTH   Profile 总长度"><td class="cat"><code>PROF_LENGTH</code></td><td class="params">—</td><td class="opts">—</td><td class="note">Profile 总长度</td></tr><tr data-search="step LAYERS_LIST   Step 内的层列表（gLAYERS_LIST）"><td class="cat"><code>LAYERS_LIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">Step 内的层列表（gLAYERS_LIST）</td></tr><tr data-search="step CHECKS_LIST   分析（Check）列表（gCHECKS_LIST）"><td class="cat"><code>CHECKS_LIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">分析（Check）列表（gCHECKS_LIST）</td></tr><tr data-search="step NETS_LIST   网络（Net）列表"><td class="cat"><code>NETS_LIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">网络（Net）列表</td></tr><tr data-search="step ATTR name val  Step 属性"><td class="cat"><code>ATTR</code></td><td class="params"><code>name</code> · <code>val</code></td><td class="opts">—</td><td class="note">Step 属性</td></tr><tr data-search="step ETSETS_LIST   测试点（etset）列表"><td class="cat"><code>ETSETS_LIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">测试点（etset）列表</td></tr><tr data-search="step IS_CHANGED   是否有未保存修改"><td class="cat"><code>IS_CHANGED</code></td><td class="params">—</td><td class="opts">—</td><td class="note">是否有未保存修改</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-symbol">
+  <h3><code>-t symbol</code><span class="badge">6 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="symbol LIMITS xmin ymin xmax ymax  Symbol 坐标范围"><td class="cat"><code>LIMITS</code></td><td class="params"><code>xmin</code> · <code>ymin</code> · <code>xmax</code> · <code>ymax</code></td><td class="opts">—</td><td class="note">Symbol 坐标范围</td></tr><tr data-search="symbol FILL dx dy  填充间距（gFILLdx / gFILLdy）"><td class="cat"><code>FILL</code></td><td class="params"><code>dx</code> · <code>dy</code></td><td class="opts">—</td><td class="note">填充间距（gFILLdx / gFILLdy）</td></tr><tr data-search="symbol SYMS_HIST symbol line pad arc  各 Symbol 的线/焊盘/圆弧数量统计"><td class="cat"><code>SYMS_HIST</code></td><td class="params"><code>symbol</code> · <code>line</code> · <code>pad</code> · <code>arc</code></td><td class="opts">—</td><td class="note">各 Symbol 的线/焊盘/圆弧数量统计</td></tr><tr data-search="symbol FEAT_HIST line pad surf arc text total select 部件数量统计：线、焊盘、铜面、圆弧、文字、合计"><td class="cat"><code>FEAT_HIST</code></td><td class="params"><code>line</code> · <code>pad</code> · <code>surf</code> · <code>arc</code> · <code>text</code> · <code>total</code></td><td class="opts"><code>select</code></td><td class="note">部件数量统计：线、焊盘、铜面、圆弧、文字、合计</td></tr><tr data-search="symbol ATTR name val  Symbol 属性"><td class="cat"><code>ATTR</code></td><td class="params"><code>name</code> · <code>val</code></td><td class="opts">—</td><td class="note">Symbol 属性</td></tr><tr data-search="symbol FEATURES  break_sr select break_feat 部件的原始 FEATURES 明细"><td class="cat"><code>FEATURES</code></td><td class="params">—</td><td class="opts"><code>break_sr</code> · <code>select</code> · <code>break_feat</code></td><td class="note">部件的原始 FEATURES 明细</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-eda">
+  <h3><code>-t eda</code><span class="badge">20 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="eda NCOMPS  top bottom 元件数量；top/bottom 指定板面"><td class="cat"><code>NCOMPS</code></td><td class="params">—</td><td class="opts"><code>top</code> · <code>bottom</code></td><td class="note">元件数量；top/bottom 指定板面</td></tr><tr data-search="eda TH  select top bottom 元件厚度限制"><td class="cat"><code>TH</code></td><td class="params">—</td><td class="opts"><code>select</code> · <code>top</code> · <code>bottom</code></td><td class="note">元件厚度限制</td></tr><tr data-search="eda COMP part refdes package centroidx centroidy npins pin0x pin0y side rotation mirror color serial limitminx limitmaxx limitminy limitmaxy select top bottom 元件详细信息（分组输出）"><td class="cat"><code>COMP</code></td><td class="params"><code>part</code> · <code>refdes</code> · <code>package</code> · <code>centroidx</code> · <code>centroidy</code> · <code>npins</code> · <code>pin0x</code> · <code>pin0y</code> · <code>side</code> · <code>rotation</code> · <code>mirror</code> · <code>color</code> · <code>serial</code> · <code>limitminx</code> · <code>limitmaxx</code> · <code>limitminy</code> · <code>limitmaxy</code></td><td class="opts"><code>select</code> · <code>top</code> · <code>bottom</code></td><td class="note">元件详细信息（分组输出）</td></tr><tr data-search="eda PART   元件料号"><td class="cat"><code>PART</code></td><td class="params">—</td><td class="opts">—</td><td class="note">元件料号</td></tr><tr data-search="eda REFDES   元件位号"><td class="cat"><code>REFDES</code></td><td class="params">—</td><td class="opts">—</td><td class="note">元件位号</td></tr><tr data-search="eda PACKAGE   封装"><td class="cat"><code>PACKAGE</code></td><td class="params">—</td><td class="opts">—</td><td class="note">封装</td></tr><tr data-search="eda X   X 坐标"><td class="cat"><code>X</code></td><td class="params">—</td><td class="opts">—</td><td class="note">X 坐标</td></tr><tr data-search="eda Y   Y 坐标"><td class="cat"><code>Y</code></td><td class="params">—</td><td class="opts">—</td><td class="note">Y 坐标</td></tr><tr data-search="eda NPINS   引脚数"><td class="cat"><code>NPINS</code></td><td class="params">—</td><td class="opts">—</td><td class="note">引脚数</td></tr><tr data-search="eda SIDE   所在板面"><td class="cat"><code>SIDE</code></td><td class="params">—</td><td class="opts">—</td><td class="note">所在板面</td></tr><tr data-search="eda ROTATION   旋转角度"><td class="cat"><code>ROTATION</code></td><td class="params">—</td><td class="opts">—</td><td class="note">旋转角度</td></tr><tr data-search="eda MIRROR   是否镜像"><td class="cat"><code>MIRROR</code></td><td class="params">—</td><td class="opts">—</td><td class="note">是否镜像</td></tr><tr data-search="eda COLOR   颜色"><td class="cat"><code>COLOR</code></td><td class="params">—</td><td class="opts">—</td><td class="note">颜色</td></tr><tr data-search="eda SERIAL   序号"><td class="cat"><code>SERIAL</code></td><td class="params">—</td><td class="opts">—</td><td class="note">序号</td></tr><tr data-search="eda PIN0X   1 号引脚 X"><td class="cat"><code>PIN0X</code></td><td class="params">—</td><td class="opts">—</td><td class="note">1 号引脚 X</td></tr><tr data-search="eda PIN0Y   1 号引脚 Y"><td class="cat"><code>PIN0Y</code></td><td class="params">—</td><td class="opts">—</td><td class="note">1 号引脚 Y</td></tr><tr data-search="eda LIMITMINX   元件 X 最小限制"><td class="cat"><code>LIMITMINX</code></td><td class="params">—</td><td class="opts">—</td><td class="note">元件 X 最小限制</td></tr><tr data-search="eda LIMITMAXX   元件 X 最大限制"><td class="cat"><code>LIMITMAXX</code></td><td class="params">—</td><td class="opts">—</td><td class="note">元件 X 最大限制</td></tr><tr data-search="eda LIMITMINY   元件 Y 最小限制"><td class="cat"><code>LIMITMINY</code></td><td class="params">—</td><td class="opts">—</td><td class="note">元件 Y 最小限制</td></tr><tr data-search="eda LIMITMAXY   元件 Y 最大限制"><td class="cat"><code>LIMITMAXY</code></td><td class="params">—</td><td class="opts">—</td><td class="note">元件 Y 最大限制</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-comp">
+  <h3><code>-t comp</code><span class="badge">3 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="comp PIN num x y  引脚编号与坐标"><td class="cat"><code>PIN</code></td><td class="params"><code>num</code> · <code>x</code> · <code>y</code></td><td class="opts">—</td><td class="note">引脚编号与坐标</td></tr><tr data-search="comp ATTRIBUTE name val  元件属性"><td class="cat"><code>ATTRIBUTE</code></td><td class="params"><code>name</code> · <code>val</code></td><td class="opts">—</td><td class="note">元件属性</td></tr><tr data-search="comp PROPERTIES name val  元件属性（Properties）"><td class="cat"><code>PROPERTIES</code></td><td class="params"><code>name</code> · <code>val</code></td><td class="opts">—</td><td class="note">元件属性（Properties）</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-layer">
+  <h3><code>-t layer</code><span class="badge">26 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="layer CONTEXT   层上下文：board / misc"><td class="cat"><code>CONTEXT</code></td><td class="params">—</td><td class="opts">—</td><td class="note">层上下文：board / misc</td></tr><tr data-search="layer TYPE   层类型：signal / power_ground / drill / solder_mask / silk_screen 等"><td class="cat"><code>TYPE</code></td><td class="params">—</td><td class="opts">—</td><td class="note">层类型：signal / power_ground / drill / solder_mask / silk_screen 等</td></tr><tr data-search="layer POLARITY   层极性：positive / negative"><td class="cat"><code>POLARITY</code></td><td class="params">—</td><td class="opts">—</td><td class="note">层极性：positive / negative</td></tr><tr data-search="layer SIDE   所在板面：top / bottom / inner / none"><td class="cat"><code>SIDE</code></td><td class="params">—</td><td class="opts">—</td><td class="note">所在板面：top / bottom / inner / none</td></tr><tr data-search="layer DRL_START   钻孔起始层"><td class="cat"><code>DRL_START</code></td><td class="params">—</td><td class="opts">—</td><td class="note">钻孔起始层</td></tr><tr data-search="layer DRL_END   钻孔结束层"><td class="cat"><code>DRL_END</code></td><td class="params">—</td><td class="opts">—</td><td class="note">钻孔结束层</td></tr><tr data-search="layer FOIL_SIDE   按芯板计算所在面（不含 comp / sold）"><td class="cat"><code>FOIL_SIDE</code></td><td class="params">—</td><td class="opts">—</td><td class="note">按芯板计算所在面（不含 comp / sold）</td></tr><tr data-search="layer SHEET_SIDE   含 comp / sold 层后的所在面"><td class="cat"><code>SHEET_SIDE</code></td><td class="params">—</td><td class="opts">—</td><td class="note">含 comp / sold 层后的所在面</td></tr><tr data-search="layer ROW   层在 Matrix 中的行号"><td class="cat"><code>ROW</code></td><td class="params">—</td><td class="opts">—</td><td class="note">层在 Matrix 中的行号</td></tr><tr data-search="layer LIMITS xmin ymin xmax ymax  层内容坐标范围"><td class="cat"><code>LIMITS</code></td><td class="params"><code>xmin</code> · <code>ymin</code> · <code>xmax</code> · <code>ymax</code></td><td class="opts">—</td><td class="note">层内容坐标范围</td></tr><tr data-search="layer SLOT_HIST   槽孔统计"><td class="cat"><code>SLOT_HIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">槽孔统计</td></tr><tr data-search="layer SYMS_HIST symbol line pad arc break_sr 层内各 Symbol 的部件数量"><td class="cat"><code>SYMS_HIST</code></td><td class="params"><code>symbol</code> · <code>line</code> · <code>pad</code> · <code>arc</code></td><td class="opts"><code>break_sr</code></td><td class="note">层内各 Symbol 的部件数量</td></tr><tr data-search="layer FEAT_HIST line pad arc text surf total select break_sr 层内部件数量统计（线/焊盘/圆弧/文字/铜面/合计）"><td class="cat"><code>FEAT_HIST</code></td><td class="params"><code>line</code> · <code>pad</code> · <code>arc</code> · <code>text</code> · <code>surf</code> · <code>total</code></td><td class="opts"><code>select</code> · <code>break_sr</code></td><td class="note">层内部件数量统计（线/焊盘/圆弧/文字/铜面/合计）</td></tr><tr data-search="layer NUM_TOOL   刀具数量"><td class="cat"><code>NUM_TOOL</code></td><td class="params">—</td><td class="opts">—</td><td class="note">刀具数量</td></tr><tr data-search="layer TOOL num count shape type type2 min_tol max_tol finish_size drill_size bit slot_len  钻孔/刀具信息：编号、数量、形状、镀通属性、公差、成品/钻孔尺寸、钻嘴、槽长"><td class="cat"><code>TOOL</code></td><td class="params"><code>num</code> · <code>count</code> · <code>shape</code> · <code>type</code> · <code>type2</code> · <code>min_tol</code> · <code>max_tol</code> · <code>finish_size</code> · <code>drill_size</code> · <code>bit</code> · <code>slot_len</code></td><td class="opts">—</td><td class="note">钻孔/刀具信息：编号、数量、形状、镀通属性、公差、成品/钻孔尺寸、钻嘴、槽长</td></tr><tr data-search="layer TOOL_SLOTS   钻孔管理器中的槽孔设计信息"><td class="cat"><code>TOOL_SLOTS</code></td><td class="params">—</td><td class="opts">—</td><td class="note">钻孔管理器中的槽孔设计信息</td></tr><tr data-search="layer TOOL_THICK   钻孔管理器中的板厚信息"><td class="cat"><code>TOOL_THICK</code></td><td class="params">—</td><td class="opts">—</td><td class="note">钻孔管理器中的板厚信息</td></tr><tr data-search="layer TOOL_USER   钻孔管理器的用户参数"><td class="cat"><code>TOOL_USER</code></td><td class="params">—</td><td class="opts">—</td><td class="note">钻孔管理器的用户参数</td></tr><tr data-search="layer ATTR name val  层属性（.comment、.copper_thickness、.layer_class 等）"><td class="cat"><code>ATTR</code></td><td class="params"><code>name</code> · <code>val</code></td><td class="opts">—</td><td class="note">层属性（.comment、.copper_thickness、.layer_class 等）</td></tr><tr data-search="layer FEATURES  break_sr break_feat select 层内所有部件的原始记录"><td class="cat"><code>FEATURES</code></td><td class="params">—</td><td class="opts"><code>break_sr</code> · <code>break_feat</code> · <code>select</code></td><td class="note">层内所有部件的原始记录</td></tr><tr data-search="layer NCSETS_LIST   钻孔输出（ncset）列表"><td class="cat"><code>NCSETS_LIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">钻孔输出（ncset）列表</td></tr><tr data-search="layer AOISETS_LIST   AOI（aoiset）列表"><td class="cat"><code>AOISETS_LIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">AOI（aoiset）列表</td></tr><tr data-search="layer NCRSETS_LIST   铣输出（ncrset）列表"><td class="cat"><code>NCRSETS_LIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">铣输出（ncrset）列表</td></tr><tr data-search="layer IS_CHANGED   层是否有未保存修改"><td class="cat"><code>IS_CHANGED</code></td><td class="params">—</td><td class="opts">—</td><td class="note">层是否有未保存修改</td></tr><tr data-search="layer LPD was_input is_defined polarity speed xstretch ystretch xshift yshift xmirror ymirror copper_area xcenter ycenter xcenter_inch ycenter_inch plot_kind1 plot_kind2 minvec advec minflash adflash conductors1 conductors2 conductors3 conductors4 conductors5 media resolution smoothing swap_axes def_ext_lpd res_value res_units enl_pol enl_other enl_panel overlap enl_img_sym enl_0_vecs enl_sym enl_sym_by sym_name1 enl_by1 sym_name2 enl_by2 sym_name3 enl_by3 sym_name4 enl_by4 sym_name5 enl_by5 sym_name6 enl_by6 sym_name7 enl_by7 sym_name8 enl_by8 sym_name9 enl_by9 sym_name10 enl_by10 enl_ctr_by device_type quality  输出 Gerber（LPD）参数"><td class="cat"><code>LPD</code></td><td class="params"><code>was_input</code> · <code>is_defined</code> · <code>polarity</code> · <code>speed</code> · <code>xstretch</code> · <code>ystretch</code> · <code>xshift</code> · <code>yshift</code> · <code>xmirror</code> · <code>ymirror</code> · <code>copper_area</code> · <code>xcenter</code> · <code>ycenter</code> · <code>xcenter_inch</code> · <code>ycenter_inch</code> · <code>plot_kind1</code> · <code>plot_kind2</code> · <code>minvec</code> · <code>advec</code> · <code>minflash</code> · <code>adflash</code> · <code>conductors1</code> · <code>conductors2</code> · <code>conductors3</code> · <code>conductors4</code> · <code>conductors5</code> · <code>media</code> · <code>resolution</code> · <code>smoothing</code> · <code>swap_axes</code> · <code>def_ext_lpd</code> · <code>res_value</code> · <code>res_units</code> · <code>enl_pol</code> · <code>enl_other</code> · <code>enl_panel</code> · <code>overlap</code> · <code>enl_img_sym</code> · <code>enl_0_vecs</code> · <code>enl_sym</code> · <code>enl_sym_by</code> · <code>sym_name1</code> · <code>enl_by1</code> · <code>sym_name2</code> · <code>enl_by2</code> · <code>sym_name3</code> · <code>enl_by3</code> · <code>sym_name4</code> · <code>enl_by4</code> · <code>sym_name5</code> · <code>enl_by5</code> · <code>sym_name6</code> · <code>enl_by6</code> · <code>sym_name7</code> · <code>enl_by7</code> · <code>sym_name8</code> · <code>enl_by8</code> · <code>sym_name9</code> · <code>enl_by9</code> · <code>sym_name10</code> · <code>enl_by10</code> · <code>enl_ctr_by</code> · <code>device_type</code> · <code>quality</code></td><td class="opts">—</td><td class="note">输出 Gerber（LPD）参数</td></tr><tr data-search="layer LPM   输出光绘（LPM）参数，参数与 LPD 相同"><td class="cat"><code>LPM</code></td><td class="params">—</td><td class="opts">—</td><td class="note">输出光绘（LPM）参数，参数与 LPD 相同</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-stackup">
+  <h3><code>-t stackup</code><span class="badge">31 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="stackup WIDTH   叠板宽度"><td class="cat"><code>WIDTH</code></td><td class="params">—</td><td class="opts">—</td><td class="note">叠板宽度</td></tr><tr data-search="stackup HEIGHT   叠板高度"><td class="cat"><code>HEIGHT</code></td><td class="params">—</td><td class="opts">—</td><td class="note">叠板高度</td></tr><tr data-search="stackup TARGET_THICK   目标总厚"><td class="cat"><code>TARGET_THICK</code></td><td class="params">—</td><td class="opts">—</td><td class="note">目标总厚</td></tr><tr data-search="stackup TARGET_POS_TOL   厚度正公差"><td class="cat"><code>TARGET_POS_TOL</code></td><td class="params">—</td><td class="opts">—</td><td class="note">厚度正公差</td></tr><tr data-search="stackup TARGET_NEG_TOL   厚度负公差"><td class="cat"><code>TARGET_NEG_TOL</code></td><td class="params">—</td><td class="opts">—</td><td class="note">厚度负公差</td></tr><tr data-search="stackup VENDOR   供应商"><td class="cat"><code>VENDOR</code></td><td class="params">—</td><td class="opts">—</td><td class="note">供应商</td></tr><tr data-search="stackup COST   成本"><td class="cat"><code>COST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">成本</td></tr><tr data-search="stackup THICK   总厚度"><td class="cat"><code>THICK</code></td><td class="params">—</td><td class="opts">—</td><td class="note">总厚度</td></tr><tr data-search="stackup LAM_THICK   压合厚度"><td class="cat"><code>LAM_THICK</code></td><td class="params">—</td><td class="opts">—</td><td class="note">压合厚度</td></tr><tr data-search="stackup MASK_LAM_THICK   阻焊压合厚度"><td class="cat"><code>MASK_LAM_THICK</code></td><td class="params">—</td><td class="opts">—</td><td class="note">阻焊压合厚度</td></tr><tr data-search="stackup PLATED_THICK   镀层厚度"><td class="cat"><code>PLATED_THICK</code></td><td class="params">—</td><td class="opts">—</td><td class="note">镀层厚度</td></tr><tr data-search="stackup MASKPLATE_THICK   阻焊镀层厚度"><td class="cat"><code>MASKPLATE_THICK</code></td><td class="params">—</td><td class="opts">—</td><td class="note">阻焊镀层厚度</td></tr><tr data-search="stackup IS_MIRROR   是否镜像"><td class="cat"><code>IS_MIRROR</code></td><td class="params">—</td><td class="opts">—</td><td class="note">是否镜像</td></tr><tr data-search="stackup CONSTRUCT   叠板构造"><td class="cat"><code>CONSTRUCT</code></td><td class="params">—</td><td class="opts">—</td><td class="note">叠板构造</td></tr><tr data-search="stackup PLATE_THICK   板厚"><td class="cat"><code>PLATE_THICK</code></td><td class="params">—</td><td class="opts">—</td><td class="note">板厚</td></tr><tr data-search="stackup MASK_THICK   阻焊厚度"><td class="cat"><code>MASK_THICK</code></td><td class="params">—</td><td class="opts">—</td><td class="note">阻焊厚度</td></tr><tr data-search="stackup THICK_TYPE   厚度类型"><td class="cat"><code>THICK_TYPE</code></td><td class="params">—</td><td class="opts">—</td><td class="note">厚度类型</td></tr><tr data-search="stackup PILE cost material weave thick pos_tol neg_tol name cat_num vendor upsidedown  叠板料层明细"><td class="cat"><code>PILE</code></td><td class="params"><code>cost</code> · <code>material</code> · <code>weave</code> · <code>thick</code> · <code>pos_tol</code> · <code>neg_tol</code> · <code>name</code> · <code>cat_num</code> · <code>vendor</code> · <code>upsidedown</code></td><td class="opts">—</td><td class="note">叠板料层明细</td></tr><tr data-search="stackup PRESSED material thick known side  压合层信息"><td class="cat"><code>PRESSED</code></td><td class="params"><code>material</code> · <code>thick</code> · <code>known</code> · <code>side</code></td><td class="opts">—</td><td class="note">压合层信息</td></tr><tr data-search="stackup LAYER serial name oz  叠板中的层：序号、名称、铜厚（oz）"><td class="cat"><code>LAYER</code></td><td class="params"><code>serial</code> · <code>name</code> · <code>oz</code></td><td class="opts">—</td><td class="note">叠板中的层：序号、名称、铜厚（oz）</td></tr><tr data-search="stackup VALID   叠板是否有效"><td class="cat"><code>VALID</code></td><td class="params">—</td><td class="opts">—</td><td class="note">叠板是否有效</td></tr><tr data-search="stackup IMP model ref1 ref2 lyr dual_lyr imp imp_pos_tol imp_neg_tol target target_tol orig_width curr_width orig_space curr_space width_plus width_minus  阻抗模型参数"><td class="cat"><code>IMP</code></td><td class="params"><code>model</code> · <code>ref1</code> · <code>ref2</code> · <code>lyr</code> · <code>dual_lyr</code> · <code>imp</code> · <code>imp_pos_tol</code> · <code>imp_neg_tol</code> · <code>target</code> · <code>target_tol</code> · <code>orig_width</code> · <code>curr_width</code> · <code>orig_space</code> · <code>curr_space</code> · <code>width_plus</code> · <code>width_minus</code></td><td class="opts">—</td><td class="note">阻抗模型参数</td></tr><tr data-search="stackup ALLOW_CHANGE   是否允许更改"><td class="cat"><code>ALLOW_CHANGE</code></td><td class="params">—</td><td class="opts">—</td><td class="note">是否允许更改</td></tr><tr data-search="stackup WIDTH_VAR   线宽变化量"><td class="cat"><code>WIDTH_VAR</code></td><td class="params">—</td><td class="opts">—</td><td class="note">线宽变化量</td></tr><tr data-search="stackup ETCH_FACTOR   蚀刻因子"><td class="cat"><code>ETCH_FACTOR</code></td><td class="params">—</td><td class="opts">—</td><td class="note">蚀刻因子</td></tr><tr data-search="stackup MASK_ER   阻焊介电常数"><td class="cat"><code>MASK_ER</code></td><td class="params">—</td><td class="opts">—</td><td class="note">阻焊介电常数</td></tr><tr data-search="stackup FREQ   频率"><td class="cat"><code>FREQ</code></td><td class="params">—</td><td class="opts">—</td><td class="note">频率</td></tr><tr data-search="stackup RESIN_ER   树脂介电常数"><td class="cat"><code>RESIN_ER</code></td><td class="params">—</td><td class="opts">—</td><td class="note">树脂介电常数</td></tr><tr data-search="stackup COPPER_LOSS   铜损"><td class="cat"><code>COPPER_LOSS</code></td><td class="params">—</td><td class="opts">—</td><td class="note">铜损</td></tr><tr data-search="stackup VIA_PLATE_THICK   过孔镀层厚度"><td class="cat"><code>VIA_PLATE_THICK</code></td><td class="params">—</td><td class="opts">—</td><td class="note">过孔镀层厚度</td></tr><tr data-search="stackup SEQ_LAM layer num  顺序压合（Array）"><td class="cat"><code>SEQ_LAM</code></td><td class="params"><code>layer</code> · <code>num</code></td><td class="opts">—</td><td class="note">顺序压合（Array）</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-wheel">
+  <h3><code>-t wheel</code><span class="badge">1 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="wheel DCODE symbol angle mirror  各 D 码参数"><td class="cat"><code>DCODE</code></td><td class="params"><code>symbol</code> · <code>angle</code> · <code>mirror</code></td><td class="opts">—</td><td class="note">各 D 码参数</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-matrix">
+  <h3><code>-t matrix</code><span class="badge">7 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="matrix NUM_ROWS   行数"><td class="cat"><code>NUM_ROWS</code></td><td class="params">—</td><td class="opts">—</td><td class="note">行数</td></tr><tr data-search="matrix NUM_COLS   列数（Step 组数量）"><td class="cat"><code>NUM_COLS</code></td><td class="params">—</td><td class="opts">—</td><td class="note">列数（Step 组数量）</td></tr><tr data-search="matrix NUM_LAYERS   非空层数"><td class="cat"><code>NUM_LAYERS</code></td><td class="params">—</td><td class="opts">—</td><td class="note">非空层数</td></tr><tr data-search="matrix NUM_STEPS   非空 Step 数"><td class="cat"><code>NUM_STEPS</code></td><td class="params">—</td><td class="opts">—</td><td class="note">非空 Step 数</td></tr><tr data-search="matrix ROW row type name context layer_type polarity side drl_start drl_end foil_side sheet_side  层详细信息（逐行）"><td class="cat"><code>ROW</code></td><td class="params"><code>row</code> · <code>type</code> · <code>name</code> · <code>context</code> · <code>layer_type</code> · <code>polarity</code> · <code>side</code> · <code>drl_start</code> · <code>drl_end</code> · <code>foil_side</code> · <code>sheet_side</code></td><td class="opts">—</td><td class="note">层详细信息（逐行）</td></tr><tr data-search="matrix COL col type step_name  组详细信息（逐列）"><td class="cat"><code>COL</code></td><td class="params"><code>col</code> · <code>type</code> · <code>step_name</code></td><td class="opts">—</td><td class="note">组详细信息（逐列）</td></tr><tr data-search="matrix ATTR name val  Matrix 属性"><td class="cat"><code>ATTR</code></td><td class="params"><code>name</code> · <code>val</code></td><td class="opts">—</td><td class="note">Matrix 属性</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-check">
+  <h3><code>-t check</code><span class="badge">11 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="check CHK_ATTR name val exists action Check 属性列表"><td class="cat"><code>CHK_ATTR</code></td><td class="params"><code>name</code> · <code>val</code> · <code>exists</code></td><td class="opts"><code>action</code></td><td class="note">Check 属性列表</td></tr><tr data-search="check LAST_TIME  action 最后运行时间"><td class="cat"><code>LAST_TIME</code></td><td class="params">—</td><td class="opts"><code>action</code></td><td class="note">最后运行时间</td></tr><tr data-search="check DURATION  action 运行耗时（gDURATION）"><td class="cat"><code>DURATION</code></td><td class="params">—</td><td class="opts"><code>action</code></td><td class="note">运行耗时（gDURATION）</td></tr><tr data-search="check NUM_ACT  action 分析项目总数"><td class="cat"><code>NUM_ACT</code></td><td class="params">—</td><td class="opts"><code>action</code></td><td class="note">分析项目总数</td></tr><tr data-search="check TITLE  action Check 标题"><td class="cat"><code>TITLE</code></td><td class="params">—</td><td class="opts"><code>action</code></td><td class="note">Check 标题</td></tr><tr data-search="check STATUS  action 是否已运行"><td class="cat"><code>STATUS</code></td><td class="params">—</td><td class="opts"><code>action</code></td><td class="note">是否已运行</td></tr><tr data-search="check ERF  action ERF 参数内容"><td class="cat"><code>ERF</code></td><td class="params">—</td><td class="opts"><code>action</code></td><td class="note">ERF 参数内容</td></tr><tr data-search="check MEAS  action category severity index 详细测量/问题报告"><td class="cat"><code>MEAS</code></td><td class="params">—</td><td class="opts"><code>action</code> · <code>category</code> · <code>severity</code> · <code>index</code></td><td class="note">详细测量/问题报告</td></tr><tr data-search="check REPORT  action category 按类别与范围分类统计的报告"><td class="cat"><code>REPORT</code></td><td class="params">—</td><td class="opts"><code>action</code> · <code>category</code></td><td class="note">按类别与范围分类统计的报告</td></tr><tr data-search="check MEAS_DISP_ID  action category layer 报告问题点对应的层"><td class="cat"><code>MEAS_DISP_ID</code></td><td class="params">—</td><td class="opts"><code>action</code> · <code>category</code> · <code>layer</code></td><td class="note">报告问题点对应的层</td></tr><tr data-search="check FORCE_LIB   强制库信息"><td class="cat"><code>FORCE_LIB</code></td><td class="params">—</td><td class="opts">—</td><td class="note">强制库信息</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-attributes">
+  <h3><code>-t attributes</code><span class="badge">2 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="attributes NUM_ATR  deleted 属性总数"><td class="cat"><code>NUM_ATR</code></td><td class="params">—</td><td class="opts"><code>deleted</code></td><td class="note">属性总数</td></tr><tr data-search="attributes ATR name changed context type entity def min_txt_len max_txt_len options options_del min_int_val max_int_val min_flt_val max_flt_val deleted 属性定义明细"><td class="cat"><code>ATR</code></td><td class="params"><code>name</code> · <code>changed</code> · <code>context</code> · <code>type</code> · <code>entity</code> · <code>def</code> · <code>min_txt_len</code> · <code>max_txt_len</code> · <code>options</code> · <code>options_del</code> · <code>min_int_val</code> · <code>max_int_val</code> · <code>min_flt_val</code> · <code>max_flt_val</code></td><td class="opts"><code>deleted</code></td><td class="note">属性定义明细</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-panel_classes">
+  <h3><code>-t panel_classes</code><span class="badge">2 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="panel_classes NUM_CLS   拼版精灵（Panel Class）数量"><td class="cat"><code>NUM_CLS</code></td><td class="params">—</td><td class="opts">—</td><td class="note">拼版精灵（Panel Class）数量</td></tr><tr data-search="panel_classes CLS name width height t_active b_active l_active r_active sr_margin sr_orient  单个面板类别的尺寸与四边有效范围、拼版间距与方向"><td class="cat"><code>CLS</code></td><td class="params"><code>name</code> · <code>width</code> · <code>height</code> · <code>t_active</code> · <code>b_active</code> · <code>l_active</code> · <code>r_active</code> · <code>sr_margin</code> · <code>sr_orient</code></td><td class="opts">—</td><td class="note">单个面板类别的尺寸与四边有效范围、拼版间距与方向</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-netlist">
+  <h3><code>-t netlist</code><span class="badge">10 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="netlist NUM_NETS   网络数量"><td class="cat"><code>NUM_NETS</code></td><td class="params">—</td><td class="opts">—</td><td class="note">网络数量</td></tr><tr data-search="netlist END_PT_TOP   Top 端点"><td class="cat"><code>END_PT_TOP</code></td><td class="params">—</td><td class="opts">—</td><td class="note">Top 端点</td></tr><tr data-search="netlist END_PT_BOT   Bottom 端点"><td class="cat"><code>END_PT_BOT</code></td><td class="params">—</td><td class="opts">—</td><td class="note">Bottom 端点</td></tr><tr data-search="netlist END_PT_TH   通孔端点"><td class="cat"><code>END_PT_TH</code></td><td class="params">—</td><td class="opts">—</td><td class="note">通孔端点</td></tr><tr data-search="netlist NET_PT_TOP   Top 网络点"><td class="cat"><code>NET_PT_TOP</code></td><td class="params">—</td><td class="opts">—</td><td class="note">Top 网络点</td></tr><tr data-search="netlist NET_PT_BOT   Bottom 网络点"><td class="cat"><code>NET_PT_BOT</code></td><td class="params">—</td><td class="opts">—</td><td class="note">Bottom 网络点</td></tr><tr data-search="netlist NET_PT_TH   通孔网络点"><td class="cat"><code>NET_PT_TH</code></td><td class="params">—</td><td class="opts">—</td><td class="note">通孔网络点</td></tr><tr data-search="netlist MACHINE   测试机台"><td class="cat"><code>MACHINE</code></td><td class="params">—</td><td class="opts">—</td><td class="note">测试机台</td></tr><tr data-search="netlist NUM_SPLITS   分割数"><td class="cat"><code>NUM_SPLITS</code></td><td class="params">—</td><td class="opts">—</td><td class="note">分割数</td></tr><tr data-search="netlist NUM_STAGES   阶段数"><td class="cat"><code>NUM_STAGES</code></td><td class="params">—</td><td class="opts">—</td><td class="note">阶段数</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-ncset">
+  <h3><code>-t ncset</code><span class="badge">3 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="ncset REG xoff yoff mirror angle xscale yscale scale_x_orig scale_y_orig xorigin yorigin version  涨缩/偏移/镜像设置"><td class="cat"><code>REG</code></td><td class="params"><code>xoff</code> · <code>yoff</code> · <code>mirror</code> · <code>angle</code> · <code>xscale</code> · <code>yscale</code> · <code>scale_x_orig</code> · <code>scale_y_orig</code> · <code>xorigin</code> · <code>yorigin</code> · <code>version</code></td><td class="opts">—</td><td class="note">涨缩/偏移/镜像设置</td></tr><tr data-search="ncset FORMAT name zeroes units tool_unit nf1 nf2 decimal incr rep  输出格式：Excellon 版本、补零方式、单位、整数/小数位等"><td class="cat"><code>FORMAT</code></td><td class="params"><code>name</code> · <code>zeroes</code> · <code>units</code> · <code>tool_unit</code> · <code>nf1</code> · <code>nf2</code> · <code>decimal</code> · <code>incr</code> · <code>rep</code></td><td class="opts">—</td><td class="note">输出格式：Excellon 版本、补零方式、单位、整数/小数位等</td></tr><tr data-search="ncset MACHINE   机台信息"><td class="cat"><code>MACHINE</code></td><td class="params">—</td><td class="opts">—</td><td class="note">机台信息</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-ncrset">
+  <h3><code>-t ncrset</code><span class="badge">3 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="ncrset MACHINE   铣机台信息"><td class="cat"><code>MACHINE</code></td><td class="params">—</td><td class="opts">—</td><td class="note">铣机台信息</td></tr><tr data-search="ncrset REG xoff yoff mirror angle xscale yscale scale_x_orig scale_y_orig xorigin yorigin version  涨缩/偏移设置"><td class="cat"><code>REG</code></td><td class="params"><code>xoff</code> · <code>yoff</code> · <code>mirror</code> · <code>angle</code> · <code>xscale</code> · <code>yscale</code> · <code>scale_x_orig</code> · <code>scale_y_orig</code> · <code>xorigin</code> · <code>yorigin</code> · <code>version</code></td><td class="opts">—</td><td class="note">涨缩/偏移设置</td></tr><tr data-search="ncrset FORMAT name zeroes units tool_unit nf1 nf2 decimal  铣输出格式"><td class="cat"><code>FORMAT</code></td><td class="params"><code>name</code> · <code>zeroes</code> · <code>units</code> · <code>tool_unit</code> · <code>nf1</code> · <code>nf2</code> · <code>decimal</code></td><td class="opts">—</td><td class="note">铣输出格式</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-etset">
+  <h3><code>-t etset</code><span class="badge">5 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="etset SPLITS_LIST   分割列表"><td class="cat"><code>SPLITS_LIST</code></td><td class="params">—</td><td class="opts">—</td><td class="note">分割列表</td></tr><tr data-search="etset ADAPTER_NAME split  测试架名称"><td class="cat"><code>ADAPTER_NAME</code></td><td class="params"><code>split</code></td><td class="opts">—</td><td class="note">测试架名称</td></tr><tr data-search="etset ADAPTER_LIM xmin ymin xmax ymax split side 测试架范围"><td class="cat"><code>ADAPTER_LIM</code></td><td class="params"><code>xmin</code> · <code>ymin</code> · <code>xmax</code> · <code>ymax</code></td><td class="opts"><code>split</code> · <code>side</code></td><td class="note">测试架范围</td></tr><tr data-search="etset GRID_LIM xmin ymin xmax ymax split side 网格范围"><td class="cat"><code>GRID_LIM</code></td><td class="params"><code>xmin</code> · <code>ymin</code> · <code>xmax</code> · <code>ymax</code></td><td class="opts"><code>split</code> · <code>side</code></td><td class="note">网格范围</td></tr><tr data-search="etset TESTER_TYPE split  测试机类型"><td class="cat"><code>TESTER_TYPE</code></td><td class="params"><code>split</code></td><td class="opts">—</td><td class="note">测试机类型</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-notes">
+  <h3><code>-t notes</code><span class="badge">1 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="notes NOTE date time user x y text  注记：日期、时间、用户、坐标、文字"><td class="cat"><code>NOTE</code></td><td class="params"><code>date</code> · <code>time</code> · <code>user</code> · <code>x</code> · <code>y</code> · <code>text</code></td><td class="opts">—</td><td class="note">注记：日期、时间、用户、坐标、文字</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-camtek-aoiset">
+  <h3><code>-t camtek-aoiset</code><span class="badge">5 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="camtek-aoiset NUM_X_FRAMES   X 方向 Frame 数"><td class="cat"><code>NUM_X_FRAMES</code></td><td class="params">—</td><td class="opts">—</td><td class="note">X 方向 Frame 数</td></tr><tr data-search="camtek-aoiset NUM_Y_FRAMES   Y 方向 Frame 数"><td class="cat"><code>NUM_Y_FRAMES</code></td><td class="params">—</td><td class="opts">—</td><td class="note">Y 方向 Frame 数</td></tr><tr data-search="camtek-aoiset SCAN_AREA xmin ymin xmax ymax  扫描区域"><td class="cat"><code>SCAN_AREA</code></td><td class="params"><code>xmin</code> · <code>ymin</code> · <code>xmax</code> · <code>ymax</code></td><td class="opts">—</td><td class="note">扫描区域</td></tr><tr data-search="camtek-aoiset ANGLE   角度"><td class="cat"><code>ANGLE</code></td><td class="params">—</td><td class="opts">—</td><td class="note">角度</td></tr><tr data-search="camtek-aoiset MIRROR   是否镜像"><td class="cat"><code>MIRROR</code></td><td class="params">—</td><td class="opts">—</td><td class="note">是否镜像</td></tr></tbody>
+  </table></div>
+</div>
+<div class="entity-block" id="ent-mania_aoiset">
+  <h3><code>-t mania_aoiset</code><span class="badge">3 类</span></h3>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>数据类别（-d）</th><th>数据参数（-p）</th><th>数据选项（-o）</th><th>说明</th></tr></thead>
+    <tbody><tr data-search="mania_aoiset X_OFFSET   X 偏移"><td class="cat"><code>X_OFFSET</code></td><td class="params">—</td><td class="opts">—</td><td class="note">X 偏移</td></tr><tr data-search="mania_aoiset Y_OFFSET   Y 偏移"><td class="cat"><code>Y_OFFSET</code></td><td class="params">—</td><td class="opts">—</td><td class="note">Y 偏移</td></tr><tr data-search="mania_aoiset RESOLUTION   分辨率"><td class="cat"><code>RESOLUTION</code></td><td class="params">—</td><td class="opts">—</td><td class="note">分辨率</td></tr></tbody>
+  </table></div>
+</div>
+</section>
+<section id="naming">
+  <h2>6. 内定变量命名规则</h2>
+  <div class="callout">
+    <code>g</code> + <strong>数据类别</strong>（大写，可含下划线）+ <strong>参数名</strong>（小写，可含下划线）
+  </div>
+  <div class="table-wrap"><table class="grid">
+    <thead><tr><th>INFO 查询</th><th>生成的变量</th><th>形态</th></tr></thead>
+    <tbody>
+      <tr><td><code>-t matrix -e $JOB/matrix -d NUM_ROWS</code></td><td><code>gNUM_ROWS</code></td><td>单值</td></tr>
+      <tr><td><code>-d ROW</code></td><td><code>gROWrow / gROWname / gROWlayer_type …</code></td><td>按参数展开成多个数组</td></tr>
+      <tr><td><code>-d TOOL</code></td><td><code>gTOOLnum / gTOOLdrill_size / gTOOLfinish_size …</code></td><td>数组，字段名保留中划线转下划线</td></tr>
+      <tr><td><code>-d PROF_LIMITS</code></td><td><code>gPROF_LIMITSxmin / …ymax</code></td><td>类别名后直接拼参数名</td></tr>
+      <tr><td><code>-d FEAT_HIST</code></td><td><code>gFEAT_HISTline / gFEAT_HISTpad / gFEAT_HISTtotal</code></td><td>数组或单值</td></tr>
+    </tbody>
+  </table></div>
+  <ul class="rules">
+    <li>数组形如 <code>('a' 'b' 'c')</code>，单值形如 <code>'a'</code>；空数组为 <code>()</code>。</li>
+    <li>csh 数组下标从 <strong>1</strong> 开始；循环上界用 <code>$#变量名</code>（元素个数）。</li>
+    <li>同一实体多个类别可连续查询，变量名不会互相覆盖（前缀不同）。</li>
+    <li>数值均为字符串，比较时注意引号与单位；<code>-p</code> 过滤后的变量仍是同一命名。</li>
+  </ul>
+</section>
+<section id="examples">
+  <h2>7. 常用查询示例</h2>
+  <p>以下命令与输出摘自原手册第 9–15 页，路径与变量名保持原样（<code>$JOB</code> 为当前料号环境变量）。</p>
+  <div class="example"><h4>root：料号清单</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t root</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gJOBS_LIST = (&#x27;dd&#x27; &#x27;fdf&#x27; &#x27;ff&#x27; &#x27;gg&#x27; &#x27;hh&#x27; &#x27;sdff&#x27; &#x27;sdffff&#x27; &#x27;shiyan&#x27;)</code></pre></div><div class="example"><h4>job：Step 列表</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t job -e $JOB -d STEPS_LIST</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gSTEPS_LIST = (&#x27;pcs&#x27; &#x27;panel&#x27;)</code></pre></div><div class="example"><h4>job：是否有未保存修改</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t job -e $JOB -d IS_CHANGED</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gIS_CHANGED = &#x27;no&#x27;</code></pre></div><div class="example"><h4>matrix：组（列）信息</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t matrix -e $JOB/matrix -d COL</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gCOLcol       = (&#x27;1&#x27;    &#x27;2&#x27;     &#x27;3&#x27;    )
+set gCOLtype      = (&#x27;step&#x27; &#x27;step&#x27;  &#x27;empty&#x27;)
+set gCOLstep_name = (&#x27;pcs&#x27;  &#x27;panel&#x27; &#x27;&#x27;     )</code></pre></div><div class="example"><h4>matrix：行的详细信息</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t matrix -e $JOB/matrix -d ROW</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gROWrow        = (&#x27;1&#x27;     &#x27;2&#x27;    &#x27;3&#x27;    )
+set gROWtype       = (&#x27;layer&#x27; &#x27;layer&#x27; &#x27;layer&#x27;)
+set gROWname       = (&#x27;smc&#x27;   &#x27;comp&#x27; &#x27;l2&#x27;   )
+set gROWcontext    = (&#x27;board&#x27; &#x27;board&#x27; &#x27;board&#x27;)
+set gROWlayer_type = (&#x27;solder_mask&#x27; &#x27;signal&#x27; &#x27;power_ground&#x27;)
+set gROWpolarity   = (&#x27;positive&#x27; &#x27;positive&#x27; &#x27;negative&#x27;)
+set gROWside       = (&#x27;top&#x27; &#x27;top&#x27; &#x27;inner&#x27;)
+set gROWfoil_side  = (&#x27;none&#x27; &#x27;top&#x27; &#x27;top&#x27;)
+set gROWsheet_side = (&#x27;none&#x27; &#x27;top&#x27; &#x27;bottom&#x27;)</code></pre></div><div class="example"><h4>step：Profile 范围</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t step -e $JOB/pcs -d PROF_LIMITS</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gPROF_LIMITSxmin = &#x27;0&#x27;
+set gPROF_LIMITSymin = &#x27;0&#x27;
+set gPROF_LIMITSxmax = &#x27;5&#x27;
+set gPROF_LIMITSymax = &#x27;5&#x27;</code></pre></div><div class="example"><h4>step：基准点</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t step -e $JOB/pcs -d DATUM</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gDATUMx = &#x27;0&#x27;
+set gDATUMy = &#x27;0&#x27;</code></pre></div><div class="example"><h4>step：拼版信息</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t step -e $JOB/pcs -d SR</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gSRstep   = (&#x27;pcs&#x27;)
+set gSRxa     = (&#x27;1.6346219&#x27;)
+set gSRya     = (&#x27;8.0510925&#x27;)
+set gSRdx     = (&#x27;5.12&#x27;)
+set gSRdy     = (&#x27;5.12&#x27;)
+set gSRnx     = (&#x27;3&#x27;)
+set gSRny     = (&#x27;2&#x27;)
+set gSRangle  = (&#x27;90&#x27;)
+set gSRmirror = (&#x27;no&#x27;)
+set gSRxmin   = (&#x27;1.6346219&#x27;)
+set gSRymin   = (&#x27;3.0510925&#x27;)
+set gSRxmax   = (&#x27;16.8746219&#x27;)
+set gSRymax   = (&#x27;13.1710925&#x27;)</code></pre></div><div class="example"><h4>layer：层基本信息</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t layer -e $JOB/pcs/drill</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gCONTEXT  = &#x27;board&#x27;
+set gTYPE     = &#x27;drill&#x27;
+set gPOLARITY = &#x27;positive&#x27;
+set gSIDE     = &#x27;none&#x27;
+set gDRL_START = &#x27;silkc&#x27;
+set gDRL_END   = &#x27;silks&#x27;
+set gFOIL_SIDE = &#x27;none&#x27;
+set gSHEET_SIDE = &#x27;none&#x27;
+set gROW = &#x27;9&#x27;</code></pre></div><div class="example"><h4>layer：钻孔刀具</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t layer -e $JOB/pcs/drill -d TOOL</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gTOOLnum         = (&#x27;1&#x27;    &#x27;2&#x27;    &#x27;3&#x27;)
+set gTOOLcount       = (&#x27;5&#x27;    &#x27;10&#x27;   &#x27;10&#x27;)
+set gTOOLshape       = (&#x27;hole&#x27; &#x27;hole&#x27; &#x27;hole&#x27;)
+set gTOOLtype        = (&#x27;plated&#x27; &#x27;plated&#x27; &#x27;plated&#x27;)
+set gTOOLtype2       = (&#x27;standard&#x27; &#x27;standard&#x27; &#x27;standard&#x27;)
+set gTOOLmin_tol     = (&#x27;0&#x27; &#x27;0&#x27; &#x27;0&#x27;)
+set gTOOLmax_tol     = (&#x27;0&#x27; &#x27;0&#x27; &#x27;0&#x27;)
+set gTOOLfinish_size = (&#x27;40&#x27; &#x27;-0&#x27; &#x27;-0&#x27;)
+set gTOOLdrill_size  = (&#x27;43.3&#x27; &#x27;10&#x27; &#x27;25&#x27;)
+set gTOOLbit         = (&#x27;1.10&#x27; &#x27;&#x27; &#x27;&#x27;)
+set gTOOLslot_len    = (&#x27;0&#x27; &#x27;0&#x27; &#x27;0&#x27;)</code></pre></div><div class="example"><h4>layer：部件统计</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t layer -e $JOB/pcs/comp -d FEAT_HIST</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gFEAT_HISTline  = &#x27;0&#x27;
+set gFEAT_HISTpad   = &#x27;25&#x27;
+set gFEAT_HISTsurf  = &#x27;0&#x27;
+set gFEAT_HISTarc   = &#x27;0&#x27;
+set gFEAT_HISTtext  = &#x27;0&#x27;
+set gFEAT_HISTtotal = &#x27;25&#x27;</code></pre></div><div class="example"><h4>layer：Symbol 统计</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t layer -e $JOB/pcs/comp -d SYMS_HIST</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gSYMS_HISTsymbol = (&#x27;r2&#x27;    &#x27;r40&#x27;)
+set gSYMS_HISTline   = (&#x27;11000&#x27; &#x27;0&#x27;)
+set gSYMS_HISTpad    = (&#x27;0&#x27;     &#x27;110&#x27;)
+set gSYMS_HISTarc    = (&#x27;0&#x27;     &#x27;0&#x27;)</code></pre></div><div class="example"><h4>notes：注记内容</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t notes -e $JOB/pcs/drill/notes -d NOTE</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gNOTEdate = (&#x27;11/09/2007&#x27; &#x27;11/09/2007&#x27;)
+set gNOTEtime = (&#x27;10:47:35&#x27; &#x27;10:47:37&#x27;)
+set gNOTEuser = (&#x27;genesis&#x27; &#x27;genesis&#x27;)
+set gNOTEx    = (&#x27;2.1791728&#x27; &#x27;2.1755248&#x27;)
+set gNOTEy    = (&#x27;2.3723228&#x27; &#x27;2.3540826&#x27;)
+set gNOTEtext = (&#x27;&#x27; &#x27;&#x27;)</code></pre></div><div class="example"><h4>ncset：输出格式</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t ncset -e $JOB/pcs/drill/dd -d FORMAT</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gFORMATname      = &#x27;Excellon2&#x27;
+set gFORMATzeroes    = &#x27;trailing&#x27;
+set gFORMATunits     = &#x27;inch&#x27;
+set gFORMATtool_unit = &#x27;inch&#x27;
+set gFORMATnf1       = &#x27;2&#x27;
+set gFORMATnf2       = &#x27;4&#x27;
+set gFORMATdecimal   = &#x27;no&#x27;
+set gFORMATincr      = &#x27;no&#x27;
+set gFORMATrep       = &#x27;sr&#x27;</code></pre></div><div class="example"><h4>ncset：涨缩与偏移</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t ncset -e $JOB/pcs/drill/dd -d REG</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gREGxoff         = &#x27;1&#x27;
+set gREGyoff         = &#x27;1&#x27;
+set gREGmirror       = &#x27;no&#x27;
+set gREGangle        = &#x27;0&#x27;
+set gREGxscale       = &#x27;1.000000&#x27;
+set gREGyscale       = &#x27;1.000000&#x27;
+set gREGscale_x_orig = &#x27;0&#x27;
+set gREGscale_y_orig = &#x27;0&#x27;
+set gREGxorigin      = &#x27;1&#x27;
+set gREGyorigin      = &#x27;1&#x27;
+set gREGversion      = &#x27;0&#x27;</code></pre></div><div class="example"><h4>check：耗时</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t check -e $JOB/pcs/fls_basic_analysis -d DURATION -o action=2</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gDURATION = &#x27;8&#x27;</code></pre></div><div class="example"><h4>symbol：填充间距</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t symbol -e $JOB/pcs/kk -d FILL</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gFILLdx = &#x27;0.1&#x27;
+set gFILLdy = &#x27;0.1&#x27;</code></pre></div><div class="example"><h4>attributes：属性定义</h4><pre class="code"><code>COM info,out_file=/tmp/info,args= -t attributes -e $JOB -d ATR -s 1</code></pre><div class="output-label">输出</div><pre class="code out"><code>set gATRname        = (&#x27;.area&#x27;)
+set gATRchanged     = (&#x27;no&#x27;)
+set gATRcontext     = (&#x27;system&#x27;)
+set gATRtype        = (&#x27;boolean&#x27;)
+set gATRentity      = (&#x27;feature&#x27;)
+set gATRdef         = (&#x27;no&#x27;)
+set gATRmin_txt_len = (&#x27;&#x27;)
+set gATRmax_txt_len = (&#x27;&#x27;)
+set gATRoptions     = (&#x27;&#x27;)
+set gATRoptions_del = (&#x27;&#x27;)
+set gATRmin_int_val = (&#x27;&#x27;)
+set gATRmax_int_val = (&#x27;&#x27;)
+set gATRmin_flt_val = (&#x27;&#x27;)
+set gATRmax_flt_val = (&#x27;&#x27;)</code></pre></div>
+</section>
+<section id="scripts">
+  <h2>8. 脚本范例（csh）</h2>
+  <p>原手册第 15–17 页的三个例子，演示如何用 INFO 读出矩阵信息后做判断，而不是把 Job/Step 写死在脚本里。</p>
+  <div class="example"><h4>统计当前料号的层数</h4><pre class="code"><code>set layernum = 0
+DO_INFO -t matrix -e $JOB/matrix
+set matrix_counter = 0
+set L_NUM = 0
+set INN_LAYERS = ( )
+while ( $matrix_counter &lt;= $#gROWcontext )
+  switch ($gROWcontext[$matrix_counter])
+    case empty:
+    case misc:
+      @ matrix_counter++
+      continue
+    default:
+      switch ($gROWlayer_type[$matrix_counter])
+        case signal:
+        case power_ground:
+        case mixed:
+          if ($gROWside[$matrix_counter] != &quot; &quot; ) then
+            @ layernum++
+          endif
+          @ L_NUM++
+      endsw
+  endsw
+  @ matrix_counter++
+end
+echo $layernum</code></pre></div><div class="example"><h4>自动寻找 Top 面字符层并设为工作层</h4><pre class="code"><code>#!/bin/csh
+DO_INFO -t matrix -e $JOB/matrix
+set matrix_counter = 0
+set L_NUM = 0
+set SS_LAYER1 = ( )
+while ( $matrix_counter &lt;= $#gROWcontext )
+  switch ($gROWcontext[$matrix_counter])
+    case empty:
+    case misc:
+      @ matrix_counter++
+      continue
+    default:
+      switch ($gROWlayer_type[$matrix_counter])
+        case silk_screen:
+          if ($gROWside[$matrix_counter] == &quot;top&quot;) then
+            set SS_LAYER1 = ( $gROWname[$matrix_counter] )
+            echo $SS_LAYER1
+            COM display_layer,name=$SS_LAYER1,display=yes,number=1
+            COM work_layer,name=$SS_LAYER1
+          endif
+      endsw
+  endsw
+  @ matrix_counter++
+end</code></pre></div><div class="example"><h4>判断 Matrix 中是否存在某个 Step</h4><pre class="code"><code>DO_INFO -t matrix -e $JOB/matrix
+echo $gCOLstep_name
+set martix_x = 1
+while ($martix_x &lt;= $gNUM_COLS)
+  if ($gCOLstep_name[$martix_x] == wpnl) then
+    set namestep = 0
+  endif
+  echo $namestep
+  @ martix_x++
+end</code></pre></div>
+</section>
+<section id="quickref">
+  <h2>9. 内定变量速查</h2>
+  <p>按实体汇总最常用的变量，均取自手册示例。</p>
+  <div class="table-wrap"><table class="grid searchable">
+    <thead><tr><th>实体</th><th>变量</th><th>用途</th></tr></thead>
+    <tbody><tr data-search="root gJOBS_LIST 料号清单"><td><code>root</code></td><td class="vars"><code>gJOBS_LIST</code></td><td>料号清单</td></tr><tr data-search="job gSTEPS_LIST / gSYMBOLS_LIST / gWHEELS_LIST / gMATRIX_LIST / gSTACKUPS_LIST / gTEMPLATES_LIST / gFORMS_LIST / gFLOWS_LIST 各类列表"><td><code>job</code></td><td class="vars"><code>gSTEPS_LIST / gSYMBOLS_LIST / gWHEELS_LIST / gMATRIX_LIST / gSTACKUPS_LIST / gTEMPLATES_LIST / gFORMS_LIST / gFLOWS_LIST</code></td><td>各类列表</td></tr><tr data-search="job gATTRname / gATTRval 属性名与值"><td><code>job</code></td><td class="vars"><code>gATTRname / gATTRval</code></td><td>属性名与值</td></tr><tr data-search="job gIS_CHANGED 是否有未保存修改"><td><code>job</code></td><td class="vars"><code>gIS_CHANGED</code></td><td>是否有未保存修改</td></tr><tr data-search="matrix gNUM_ROWS / gNUM_COLS / gNUM_LAYERS / gNUM_STEPS Matrix 统计"><td><code>matrix</code></td><td class="vars"><code>gNUM_ROWS / gNUM_COLS / gNUM_LAYERS / gNUM_STEPS</code></td><td>Matrix 统计</td></tr><tr data-search="matrix gROWrow / gROWtype / gROWname / gROWcontext / gROWlayer_type / gROWpolarity / gROWside / gROWdrl_start / gROWdrl_end / gROWfoil_side / gROWsheet_side 逐行的层信息"><td><code>matrix</code></td><td class="vars"><code>gROWrow / gROWtype / gROWname / gROWcontext / gROWlayer_type / gROWpolarity / gROWside / gROWdrl_start / gROWdrl_end / gROWfoil_side / gROWsheet_side</code></td><td>逐行的层信息</td></tr><tr data-search="matrix gCOLcol / gCOLtype / gCOLstep_name 逐列的组信息"><td><code>matrix</code></td><td class="vars"><code>gCOLcol / gCOLtype / gCOLstep_name</code></td><td>逐列的组信息</td></tr><tr data-search="step gDATUMx / gDATUMy 基准点"><td><code>step</code></td><td class="vars"><code>gDATUMx / gDATUMy</code></td><td>基准点</td></tr><tr data-search="step gLIMITSxmin / gLIMITSymin / gLIMITSxmax / gLIMITSymax Step 范围"><td><code>step</code></td><td class="vars"><code>gLIMITSxmin / gLIMITSymin / gLIMITSxmax / gLIMITSymax</code></td><td>Step 范围</td></tr><tr data-search="step gPROF_LIMITSxmin / gPROF_LIMITSymin / gPROF_LIMITSxmax / gPROF_LIMITSymax Profile 范围"><td><code>step</code></td><td class="vars"><code>gPROF_LIMITSxmin / gPROF_LIMITSymin / gPROF_LIMITSxmax / gPROF_LIMITSymax</code></td><td>Profile 范围</td></tr><tr data-search="step gSRstep / gSRxa / gSRya / gSRdx / gSRdy / gSRnx / gSRny / gSRangle / gSRmirror / gSRxmin / gSRymin / gSRxmax / gSRymax 拼版信息"><td><code>step</code></td><td class="vars"><code>gSRstep / gSRxa / gSRya / gSRdx / gSRdy / gSRnx / gSRny / gSRangle / gSRmirror / gSRxmin / gSRymin / gSRxmax / gSRymax</code></td><td>拼版信息</td></tr><tr data-search="step gLAYERS_LIST / gCHECKS_LIST / gNETS_LIST / gETSETS_LIST 各类列表"><td><code>step</code></td><td class="vars"><code>gLAYERS_LIST / gCHECKS_LIST / gNETS_LIST / gETSETS_LIST</code></td><td>各类列表</td></tr><tr data-search="layer gCONTEXT / gTYPE / gPOLARITY / gSIDE / gROW 层基本属性"><td><code>layer</code></td><td class="vars"><code>gCONTEXT / gTYPE / gPOLARITY / gSIDE / gROW</code></td><td>层基本属性</td></tr><tr data-search="layer gDRL_START / gDRL_END / gFOIL_SIDE / gSHEET_SIDE 钻孔与板面归属"><td><code>layer</code></td><td class="vars"><code>gDRL_START / gDRL_END / gFOIL_SIDE / gSHEET_SIDE</code></td><td>钻孔与板面归属</td></tr><tr data-search="layer gFEAT_HISTline / gFEAT_HISTpad / gFEAT_HISTsurf / gFEAT_HISTarc / gFEAT_HISTtext / gFEAT_HISTtotal 部件统计"><td><code>layer</code></td><td class="vars"><code>gFEAT_HISTline / gFEAT_HISTpad / gFEAT_HISTsurf / gFEAT_HISTarc / gFEAT_HISTtext / gFEAT_HISTtotal</code></td><td>部件统计</td></tr><tr data-search="layer gSYMS_HISTsymbol / gSYMS_HISTline / gSYMS_HISTpad / gSYMS_HISTarc Symbol 统计"><td><code>layer</code></td><td class="vars"><code>gSYMS_HISTsymbol / gSYMS_HISTline / gSYMS_HISTpad / gSYMS_HISTarc</code></td><td>Symbol 统计</td></tr><tr data-search="layer gTOOLnum / gTOOLcount / gTOOLshape / gTOOLtype / gTOOLtype2 / gTOOLmin_tol / gTOOLmax_tol / gTOOLfinish_size / gTOOLdrill_size / gTOOLbit / gTOOLslot_len 刀具与钻孔"><td><code>layer</code></td><td class="vars"><code>gTOOLnum / gTOOLcount / gTOOLshape / gTOOLtype / gTOOLtype2 / gTOOLmin_tol / gTOOLmax_tol / gTOOLfinish_size / gTOOLdrill_size / gTOOLbit / gTOOLslot_len</code></td><td>刀具与钻孔</td></tr><tr data-search="layer gFEATURES 原始 FEATURES 记录"><td><code>layer</code></td><td class="vars"><code>gFEATURES</code></td><td>原始 FEATURES 记录</td></tr><tr data-search="symbol gFILLdx / gFILLdy 填充间距"><td><code>symbol</code></td><td class="vars"><code>gFILLdx / gFILLdy</code></td><td>填充间距</td></tr><tr data-search="check gDURATION 运行耗时"><td><code>check</code></td><td class="vars"><code>gDURATION</code></td><td>运行耗时</td></tr><tr data-search="notes gNOTEdate / gNOTEtime / gNOTEuser / gNOTEx / gNOTEy / gNOTEtext 注记内容"><td><code>notes</code></td><td class="vars"><code>gNOTEdate / gNOTEtime / gNOTEuser / gNOTEx / gNOTEy / gNOTEtext</code></td><td>注记内容</td></tr><tr data-search="ncset gFORMATname / gFORMATzeroes / gFORMATunits / gFORMATtool_unit / gFORMATnf1 / gFORMATnf2 / gFORMATdecimal / gFORMATincr / gFORMATrep 输出格式"><td><code>ncset</code></td><td class="vars"><code>gFORMATname / gFORMATzeroes / gFORMATunits / gFORMATtool_unit / gFORMATnf1 / gFORMATnf2 / gFORMATdecimal / gFORMATincr / gFORMATrep</code></td><td>输出格式</td></tr><tr data-search="ncset gREGxoff / gREGyoff / gREGmirror / gREGangle / gREGxscale / gREGyscale / gREGscale_x_orig / gREGscale_y_orig / gREGxorigin / gREGyorigin / gREGversion 涨缩与偏移"><td><code>ncset</code></td><td class="vars"><code>gREGxoff / gREGyoff / gREGmirror / gREGangle / gREGxscale / gREGyscale / gREGscale_x_orig / gREGscale_y_orig / gREGxorigin / gREGyorigin / gREGversion</code></td><td>涨缩与偏移</td></tr><tr data-search="attributes gATRname / gATRchanged / gATRcontext / gATRtype / gATRentity / gATRdef / gATRmin_txt_len / gATRmax_txt_len / gATRoptions / gATRoptions_del / gATRmin_int_val / gATRmax_int_val / gATRmin_flt_val / gATRmax_flt_val 属性定义"><td><code>attributes</code></td><td class="vars"><code>gATRname / gATRchanged / gATRcontext / gATRtype / gATRentity / gATRdef / gATRmin_txt_len / gATRmax_txt_len / gATRoptions / gATRoptions_del / gATRmin_int_val / gATRmax_int_val / gATRmin_flt_val / gATRmax_flt_val</code></td><td>属性定义</td></tr></tbody>
+  </table></div>
+</section>
+<section id="errata">
+  <h2>10. 勘误、坑点与现场补充</h2>
+  <h3>10.1 原手册中的笔误与修正</h3>
+  <div class="table-wrap"><table class="grid">
+    <thead><tr><th>原文</th><th>应为</th><th>说明</th></tr></thead>
+    <tbody><tr><td><code>CHICKS_LIST</code></td><td><code>CHECKS_LIST</code></td><td>第 11 页拼写错误，实际变量为 gCHECKS_LIST。</td></tr><tr><td><code>LAYER_LIST</code></td><td><code>LAYERS_LIST</code></td><td>第 10 页示例拼写错误，变量为 gLAYERS_LIST。</td></tr><tr><td><code>FROMS_LIST</code></td><td><code>FORMS_LIST</code></td><td>第 9 页示例拼写错误，变量为 gFORMS_LIST。</td></tr><tr><td><code>-m scripts`（两处示例相同）</code></td><td><code>-m script` 与 `-m display</code></td><td>第 7 页两段示例写成同一个值，按上下文应为程序方式 script 与显示方式 display。</td></tr><tr><td><code>datebase</code></td><td><code>database</code></td><td>全文多处笔误。</td></tr><tr><td><code>/tmp/info</code></td><td><code>Windows 下改为 Genesis 可写目录</code></td><td>原书基于 Unix 版；Windows/Gateway 环境请换成实际可写的临时文件路径（如工作区目录）。</td></tr><tr><td><code>-t root -d JOBS_LIST`（原书未列）</code></td><td><code>现场可用</code></td><td>Genesis 10.05 实测 `INFO -t root -d JOBS_LIST` 可直接返回 gJOBS_LIST；原书表 4-1 中它是 root 的 -o 选项。</td></tr></tbody>
+  </table></div>
+  <h3>10.2 使用要点</h3>
+  <ul class="rules"><li>INFO 的输出是 shell 变量赋值语句（`set gVAR = ...`），因此必须 `source`（csh）或按行解析后使用；数组用 `(...)`，单值用 `&#x27;...&#x27;`。</li><li>数组下标从 1 开始（csh 数组），循环边界常用 `$#数组名`（元素个数）。</li><li>变量命名规则：`g` + 数据类别（大写，可含下划线）+ 参数名（小写，可含下划线），例如 `gROWlayer_type`、`gTOOLdrill_size`、`gPROF_LIMITSxmin`。</li><li>单位由 `units=inch|mm` 控制；不指定时遵循 Genesis 当前设置，跨环境使用时建议显式指定并在结果中标注。</li><li>`-o action=n` 用于 check：n 是 checklist 中的序号，必须先有 `CHECKS_LIST` 才能确定序号。</li><li>`-o break_sr` / `-o select` / `-o break_feat` 是 FEATURES 类查询的关键选项，分别对应展开拼版、仅取选中部件、展开部件明细。</li><li>大层（数千个 feature）的 FEATURES 输出可达数百 KB，脚本里请配合 `-o select` 或分层读取，避免一次性拉全量。</li><li>本手册基于 Genesis 2000（2008 年）；Genesis 10.05 的部分实体/字段可能不同，使用前用 `-help` 或小样本验证。</li></ul>
+  <h3>10.3 与 Genesis MCP 的对应关系</h3>
+  <div class="table-wrap"><table class="grid">
+    <thead><tr><th>手册做法</th><th>MCP 工具做法</th></tr></thead>
+    <tbody>
+      <tr><td><code>DO_INFO -t layer -e $JOB/pcs/drill -d TOOL</code></td><td><code>run_genesis_info("-t layer -e &lt;job&gt;/&lt;step&gt;/&lt;layer&gt; -d TOOL")</code>，返回 <code>data.gTOOLnum</code> 等键</td></tr>
+      <tr><td><code>COM info,out_file=... -m display</code></td><td><code>-m</code> 省略由工具解析为主：工具固定读取文件并解析 <code>set gVAR</code>，同时保留 <code>raw_lines</code></td></tr>
+      <tr><td>脚本里 <code>source /tmp/info</code></td><td>无需 source；工具已把结果解析为 JSON 字典</td></tr>
+      <tr><td>FEATURES 全量输出</td><td><code>read_layer_features</code> / <code>analyze_layer_features</code> / <code>query_step_geometry</code>，支持 <code>-o select</code>、<code>break_sr</code> 等选项</td></tr>
+    </tbody>
+  </table></div>
+  <div class="callout warn">
+    <strong>验证边界：</strong>本文档整理自 Genesis 2000 手册；Genesis 10.05 的实体与字段有增减（例如本机实测 <code>-t root -d JOBS_LIST</code> 可用、部分层属性字段更丰富）。用于生产脚本前，请先用 <code>-help</code> 或小样本核对字段是否存在。
+  </div>
+</section>
+<section id="appendix">
+  <h2>11. 附录：原始章节结构</h2>
+  <ol class="toc-list">
+    <li>4.1 info 简介（语法、DO_INFO 别名）</li>
+    <li>4.2 info 参数定义（out_file、units、write_mode、args 的 -t/-e/-d/-m/-p/-o/-s/-help）</li>
+    <li>4.3 获取信息详解（root / job / matrix / step / layer / check / symbol / notes / ncset / attributes 示例）</li>
+    <li>4.4 内定参数的程序范例（3 个 csh 脚本）</li>
+    <li>4.5 各数据类别及数据参数列表（表 4-1，第 17–28 页）</li>
+  </ol>
+  <p class="muted">原文件：<code>F:\PY\PY\genesis_MCP\genesis内定变量\第四章  genesis内定变量.pdf</code>（28 页，475 KB）。</p>
+</section>
+  </main>
+</div>
+<script>
+const input = document.getElementById('q');
+const tables = Array.from(document.querySelectorAll('table.searchable'));
+
+function clearMarks(root) {
+  root.querySelectorAll('mark').forEach((mark) => {
+    mark.replaceWith(document.createTextNode(mark.textContent));
+  });
+  root.normalize();
+}
+
+function highlight(cell, term) {
+  if (!term) return;
+  const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) {
+    if (walker.currentNode.parentNode.nodeName !== 'MARK') nodes.push(walker.currentNode);
+  }
+  nodes.forEach((node) => {
+    let index = node.textContent.toLowerCase().indexOf(term);
+    while (index >= 0) {
+      const range = document.createRange();
+      range.setStart(node, index);
+      range.setEnd(node, index + term.length);
+      const mark = document.createElement('mark');
+      try {
+        range.surroundContents(mark);
+      } catch (error) {
+        return;
+      }
+      node = mark.nextSibling;
+      if (!node) break;
+      index = node.textContent.toLowerCase().indexOf(term);
+    }
+  });
+}
+
+input.addEventListener('input', () => {
+  const term = input.value.trim().toLowerCase();
+  tables.forEach((table) => {
+    table.querySelectorAll('tbody tr').forEach((row) => {
+      clearMarks(row);
+      const haystack = (row.dataset.search || row.textContent).toLowerCase();
+      const match = !term || haystack.includes(term);
+      row.classList.toggle('hidden', !match);
+      if (match && term) {
+        row.querySelectorAll('td').forEach((cell) => highlight(cell, term));
+      }
+    });
+  });
+  document.querySelectorAll('.entity-block').forEach((block) => {
+    const rows = block.querySelectorAll('tbody tr');
+    const visible = Array.from(rows).some((row) => !row.classList.contains('hidden'));
+    block.classList.toggle('hidden', !visible);
+  });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "genesis-cam": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "F:\\PY\\PY\\genesis_MCP\\genesis_mcp",
+        "genesis-cam-mcp"
+      ]
+    }
+  }
+}

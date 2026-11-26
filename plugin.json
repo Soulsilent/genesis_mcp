@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agentplugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "genesis-cam-mcp",
+  "version": "0.2.0",
+  "description": "Connect OpenHands to a local Genesis CAM installation.",
+  "author": {
+    "name": "Soulsilent"
+  },
+  "repository": "https://github.com/Soulsilent/genesis_mcp",
+  "license": "Proprietary",
+  "keywords": ["genesis", "cam", "mcp"]
+}
