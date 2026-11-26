@@ -6,14 +6,36 @@ build-backend = "setuptools.build_meta"
 name = "genesis-cam-mcp"
 version = "0.2.0"
 description = "MCP adapter for the bundled Genesis CAM Python interface"
+readme = "README.md"
 requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Soulsilent" }]
 dependencies = ["mcp>=1.0,<2", "psutil>=5.9", "asq>=2.0"]
+
+[project.urls]
+Homepage = "https://github.com/Soulsilent/genesis_mcp"
 
 [project.scripts]
 genesis-cam-mcp = "server:main"
 
 [tool.setuptools]
-py-modules = ["server", "genesis_setup", "GenesisAddress", "feature_write_plan", "feature_write_execute", "feature_analysis", "feature_readback", "feature_raw_diff", "screen_ocr", "identity_evidence"]
+py-modules = [
+  "server",
+  "genesis_setup",
+  "GenesisAddress",
+  "genesis_info_catalog",
+  "genesis_info_catalog_data",
+  "feature_write_plan",
+  "feature_write_execute",
+  "feature_analysis",
+  "feature_readback",
+  "feature_raw_diff",
+  "screen_ocr",
+  "identity_evidence",
+  "script_workspace",
+  "gateway_probe",
+  "genesis_check",
+]
 
 [tool.setuptools.package-data]
 genesis_ocr = ["*.ps1"]

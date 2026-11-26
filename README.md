@@ -243,6 +243,13 @@ Socket 模式通过 Gateway 在目标 Genesis 内运行服务脚本，本机曾�
 
 > 第三方版权文档（原书手册 PDF、Gateway 厂商文档）与内部参考代码未随本仓库公开；`genesis_info_catalog_data.py` 中的目录已覆盖日常查询所需内容。
 
+## 许可证
+
+本项目源代码采用 **MIT License**（见 [LICENSE](LICENSE)），Copyright (c) 2026 Soulsilent。
+
+许可范围仅限本仓库源码。Genesis CAM 是厂商的商业产品；本仓库不分发任何厂商文档、手册或内部资料，`genesis_info_catalog_data.py` 中的目录是为互操作而整理的事实性摘要。
+
+
 
 
 

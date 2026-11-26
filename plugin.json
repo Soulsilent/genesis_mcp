@@ -7,6 +7,6 @@
     "name": "Soulsilent"
   },
   "repository": "https://github.com/Soulsilent/genesis_mcp",
-  "license": "Proprietary",
+  "license": "MIT",
   "keywords": ["genesis", "cam", "mcp"]
 }
