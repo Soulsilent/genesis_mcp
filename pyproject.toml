@@ -30,11 +30,13 @@ py-modules = [
   "feature_analysis",
   "feature_readback",
   "feature_raw_diff",
+  "process_context_reader",
   "screen_ocr",
   "identity_evidence",
   "script_workspace",
-  "gateway_probe",
   "genesis_check",
+  "genesis_console",
+  "genesis_console_bridge",
 ]
 
 [tool.setuptools.package-data]

@@ -85,6 +85,15 @@ class GatewayCommandError(RuntimeError):
 
 class GatewayUnsupportedCommand(GatewayCommandError):
     """Gateway explicitly rejected a command as unsupported."""
+
+
+class GenesisSessionLost(RuntimeError):
+    """The attached Genesis target is gone, so the session cannot be used.
+
+    Raised instead of sending a command that would block for the full reply
+    timeout and then leave the channel poisoned.
+    """
+
 _visibility_checked_at = 0.0
 _visibility_check_ttl = 3.0
 
@@ -112,11 +121,18 @@ def _require_visible_genesis(expected_job: str | None = None, expected_step: str
         _visibility_checked_at = 0.0
         raise RuntimeError('Genesis must remain visible and not minimized before using MCP; OCR visibility check failed: ' + str(exc)) from exc
 def _get_root() -> Any:
+    """Return the attached session, repairing or rejecting an unusable one.
+
+    Must be called while holding ``_genesis_lock``: it may reset the session.
+    """
     global _root, _session_quarantined
     if _session_quarantined:
         raise RuntimeError('Genesis session cleanup is unverified; stop commands, inspect Genesis and confirm script exit before restarting the MCP service. Manually restart Genesis only if needed.')
     if _root is None:
         raise RuntimeError('No Genesis Gateway/Socket service is connected; call select_genesis_instance first.')
+    # Liveness first: a crashed Genesis must produce an actionable message even
+    # when the desktop/OCR check cannot run.
+    _ensure_gateway_locked()
     _require_visible_genesis()
     return _root
 
@@ -228,6 +244,7 @@ def inspect_genesis_context() -> dict[str, Any]:
         root = _get_root()
         mode = getattr(getattr(root, 'mode', None), 'name', '').lower()
         pid = getattr(root, 'pid', None)
+        probe = _session_probe(root)
         context: dict[str, Any] = {
             'transport': mode,
             'pid': pid,
@@ -235,13 +252,26 @@ def inspect_genesis_context() -> dict[str, Any]:
             'socket_open': bool(getattr(root, 'socket_open', False)),
             'target_job': getattr(root, 'target_job', None),
         }
+        if isinstance(probe, dict):
+            context['target_pid_alive'] = probe.get('alive')
+            context['target_exit_code'] = probe.get('exit_code')
+            if probe.get('image_path'):
+                context['target_image'] = probe['image_path']
         if pid:
             try:
                 process_context = genesis_setup.inspect_instance_context(pid)
             except Exception as exc:
                 context['process_context_error'] = str(exc)
+                context['next_step'] = ('Process-memory Job/Step is unavailable. Process memory is not '
+                                        'required for reads: call run_genesis_info("-t root -d JOBS_LIST") '
+                                        'and pass explicit job/step names to the Step/Layer tools.')
             else:
                 context['process_context'] = process_context
+                # context_state separates "nothing open" from "cannot read".
+                if process_context.get('context_state'):
+                    context['context_state'] = process_context['context_state']
+                if process_context.get('context_note'):
+                    context['next_step'] = process_context['context_note']
         return {
             **context,
             'warning': 'Process Job/Step values are observations and do not prove editor group or layer identity; use targeted INFO/Layer tools for further analysis.',
@@ -257,13 +287,29 @@ def get_genesis_connection_status() -> dict[str, Any]:
         return {'connected': False, 'quarantined': _session_quarantined, 'operation_busy': False}
     mode = getattr(getattr(root, 'mode', None), 'name', None)
     root_pid = getattr(root, 'pid', None)
+    gateway_alive = _gateway_process_alive(root)
+    probe = _session_probe(root)
+    target_alive = probe.get('alive') if isinstance(probe, dict) else None
+    # 'connected' only means a session object exists; use session_healthy to
+    # decide whether the next tool call can work. The two differ exactly in the
+    # case that used to mislead callers: a crashed get.exe behind a live gateway.
+    session_healthy = (target_alive is not False
+                       and bool(getattr(root, 'gateway_open', False))
+                       and gateway_alive is not False)
     return {'connected': True, 'transport': mode,
             'pid': root_pid,
             'target_job': getattr(root, 'target_job', None),
             'gateway_open': bool(getattr(root, 'gateway_open', False)),
-            'gateway_process_alive': _gateway_process_alive(root),
+            'gateway_process_alive': gateway_alive,
+            'target_pid_alive': target_alive,
+            'target_exit_code': probe.get('exit_code') if isinstance(probe, dict) else None,
+            'session_healthy': session_healthy,
             'socket_open': bool(getattr(root, 'socket_open', False)),
-            'warning': 'Connection status is a nonblocking process-local snapshot and does not prove the active editor target.'}
+            'warning': 'Connection status is a nonblocking process-local snapshot and does not prove the active editor target.',
+            **({} if session_healthy else {'next_step': (
+                'The session is not healthy. If target_pid_alive is false, Genesis has exited: start it '
+                'and call select_genesis_instance with the new PID. Otherwise call '
+                'disconnect_genesis, then select_genesis_instance again.')})}
 
 @mcp.tool()
 def discover_genesis_installations() -> list[dict[str, str]]:
@@ -286,19 +332,25 @@ def configure_genesis(installation_path: str, version: str, pid: int | None = No
         config = {"installation_path": str(Path(installation_path).expanduser().resolve()), "version": version}
         genesis_setup.apply_config(config)
         discovery_warning = None
+        discovery_source = None
         if pid is not None:
             instances = [{'pid': pid, 'job': '', 'step': '', 'source': 'user-provided PID; context read on connect'}]
         else:
+            # Window evidence first: it needs no psutil, and importing psutil in
+            # this host costs the Job/Step memory read (see genesis_setup).
             try:
-                instances = genesis_setup.list_running_instances()
+                instances = genesis_setup.discover_instances_from_windows()
+                discovery_source = 'desktop window list' if instances else None
             except Exception as exc:
                 instances = []
-                discovery_warning = f'memory-address discovery unavailable: {exc}'
+                discovery_warning = f'window discovery unavailable: {exc}'
             if not instances:
-                import psutil
-                for process in psutil.process_iter(['pid', 'name']):
-                    if (process.info.get('name') or '').casefold() == 'get.exe':
-                        instances.append({'pid': int(process.info['pid']), 'job': '', 'step': '', 'source': 'live get.exe process'})
+                try:
+                    instances = genesis_setup.list_running_instances()
+                    discovery_source = 'process enumeration' if instances else None
+                except Exception as exc:
+                    instances = []
+                    discovery_warning = f'{discovery_warning + "; " if discovery_warning else ""}memory-address discovery unavailable: {exc}'
         result = {
             "status": "configured",
             "installation_path": str(Path(installation_path).expanduser().resolve()),
@@ -309,6 +361,8 @@ def configure_genesis(installation_path: str, version: str, pid: int | None = No
             "instance_selection": "user_provided" if pid is not None else ("auto_select" if len(instances) == 1 else ("user_select" if len(instances) > 1 else "none_found")),
             "next_step": "Call select_genesis_instance for the returned PID; then query a user-specified Job." if len(instances) != 1 else "Call select_genesis_instance for the single returned PID; then query a user-specified Job.",
         }
+        if discovery_source:
+            result['discovery_source'] = discovery_source
         if discovery_warning:
             result['discovery_warning'] = discovery_warning
         return result
@@ -327,15 +381,30 @@ def disconnect_genesis() -> dict[str, Any]:
         root = _root
         try:
             root._CLEANUP_CLASS()
-        except Exception:
-            _session_quarantined = True
-            raise
+        except Exception as exc:
+            # A Genesis that already exited leaves nothing to close down; the
+            # helper is gone and no Socket stream exists. Quarantining then only
+            # blocks the user until the MCP service is restarted.
+            helper_gone = _gateway_process_alive(root) is False
+            socket_closed = not bool(getattr(root, 'socket_open', False))
+            if not (helper_gone and socket_closed):
+                _session_quarantined = True
+                raise
+            _root = None
+            _session_quarantined = False
+            return {'status': 'disconnected', 'cleanup_warning': str(exc)}
         _root = None
         _session_quarantined = False
         return {'status': 'disconnected'}
 
 
 def _shutdown_genesis() -> None:
+    try:
+        import genesis_console
+        genesis_console.stop_monitor()
+    except Exception:
+        import logging
+        logging.exception('Genesis console monitor shutdown failed')
     try:
         disconnect_genesis()
     except Exception:
@@ -378,16 +447,82 @@ def end_genesis_demand() -> dict[str, Any]:
         return {**result, 'demand_lease': 'ended'}
 @mcp.tool()
 def discover_genesis_instances() -> dict[str, Any]:
-    """Discover Genesis processes; connect automatically only when exactly one is found."""
+    """Find running Genesis instances; connect automatically only when exactly one is found by enumeration.
+
+    Window evidence (owner process or a ``pid:<n>`` title field, verified against
+    the get.exe image path) is used first because it also works when process
+    enumeration is filtered; those candidates require an explicit
+    select_genesis_instance call.
+    """
     global _root
     with _genesis_lock:
-        instances = genesis_setup.list_running_instances()
+        # Window evidence first: it needs no psutil, works when enumeration is
+        # filtered, and keeps the Job/Step memory read possible afterwards.
+        try:
+            window_candidates = genesis_setup.discover_instances_from_windows()
+            window_discovery_error = None
+        except Exception as exc:
+            window_candidates = []
+            window_discovery_error = str(exc)
+        instances: list[dict[str, Any]] = []
+        if window_candidates:
+            candidates = [{**item, 'job': '', 'step': ''} for item in window_candidates]
+            pid = candidates[0]['pid']
+            current_pid = getattr(_root, 'pid', None) if _root is not None else None
+            if len(candidates) == 1 and current_pid == pid:
+                return {'status': 'already_connected', 'connected': True,
+                        'transport': 'gateway', 'pid': pid, 'instance': candidates[0],
+                        'discovery_source': 'desktop window list'}
+            if len(candidates) == 1:
+                message = (f'从窗口识别到 Genesis PID {pid}；请调用 select_genesis_instance(pid={pid}) 连接。')
+            else:
+                message = '从窗口识别到多个 Genesis PID，请用户选择后调用 select_genesis_instance。'
+            result = {'status': 'selection_required', 'connected': False,
+                      'candidates': candidates, 'message': message,
+                      'discovery_source': 'desktop window list'}
+            if window_discovery_error:
+                result['window_discovery_error'] = window_discovery_error
+            return result
+        try:
+            instances = genesis_setup.list_running_instances()
+        except Exception as exc:
+            instances = []
+            window_discovery_error = (f'{window_discovery_error + "; " if window_discovery_error else ""}'
+                                      f'process enumeration unavailable: {exc}')
         if len(instances) == 0:
-            return {'status': 'no_instances', 'connected': False, 'candidates': [],
-                    'message': ('未发现运行中的 Genesis 实例；请确认 Genesis 已启动后重试。'
-                                '若本进程运行在受限沙箱中，进程枚举可能看不到 get.exe，'
-                                '此时请从操作系统获取 PID 后直接调用 configure_genesis(pid=...) '
-                                '或 select_genesis_instance(pid=...)。')}
+            # Process enumeration is blind under a restricted token; the PID an
+            # earlier session used is still worth probing so the caller learns
+            # whether Genesis exited or is merely hidden from enumeration.
+            probes = {}
+            attached = _session_probe(_root) if _root is not None else None
+            if attached:
+                probes['attached_session'] = attached
+            try:
+                saved_pid = genesis_setup.load_config().get('pid')
+            except Exception as exc:
+                saved_pid = None
+                probes['config_error'] = str(exc)
+            if saved_pid:
+                try:
+                    probes['configured_pid'] = genesis_setup.probe_process(int(saved_pid))
+                except Exception as exc:
+                    probes['configured_pid'] = {'pid': saved_pid, 'alive': None, 'error': str(exc)}
+            message = ('未发现运行中的 Genesis 实例；请确认 Genesis 已启动后重试。'
+                       '若本进程运行在受限沙箱中，进程枚举可能看不到 get.exe，'
+                       '此时请从操作系统获取 PID 后直接调用 configure_genesis(pid=...) '
+                       '或 select_genesis_instance(pid=...)。')
+            if any(isinstance(item, dict) and item.get('alive') is True for item in probes.values()):
+                message += (' 已探测到某个已知 PID 仍在运行，说明枚举被限制：直接对该 PID 调用 '
+                            'select_genesis_instance(pid=...) 即可。')
+            elif any(isinstance(item, dict) and item.get('alive') is False for item in probes.values()):
+                message += ' 已知 PID 已退出（进程不在了），启动 Genesis 后用新的 get.exe PID 重连。'
+            result = {'status': 'no_instances', 'connected': False, 'candidates': [],
+                      'message': message}
+            if probes:
+                result['pid_probes'] = probes
+            if window_discovery_error:
+                result['window_discovery_error'] = window_discovery_error
+            return result
         if len(instances) > 1:
             return {'status': 'selection_required', 'connected': False, 'candidates': instances,
                     'message': '发现多个 Genesis 实例；请用户选择 PID 后调用 select_genesis_instance，不会自动选择。'}
@@ -444,6 +579,38 @@ def _verify_genesis_pid(pid: int, config: dict[str, str]) -> dict[str, Any]:
             'verification': verified['source']}
 
 
+def _configure_from_window_evidence(pid: int) -> dict[str, str]:
+    """Build a configuration from the selected PID's own installation path.
+
+    A sandboxed host may not be able to read the %APPDATA% configuration written
+    by an earlier unrestricted run. Only evidence about *this* PID is used
+    (image path / window title, verified against get.exe), so a host running
+    several Genesis builds cannot silently pick the wrong version.
+    """
+    try:
+        candidates = genesis_setup.discover_instances_from_windows()
+    except Exception:
+        return {}
+    for item in candidates:
+        if item.get('pid') != pid:
+            continue
+        home = item.get('installation_path')
+        version = item.get('version')
+        if not home or not version:
+            continue
+        try:
+            genesis_setup.save_config(home, version)
+        except Exception:
+            # Still usable for this session even if it cannot be persisted.
+            pass
+        try:
+            saved = genesis_setup.load_config()
+        except Exception:
+            saved = {}
+        return saved or {'installation_path': home, 'version': version}
+    return {}
+
+
 @mcp.tool()
 def select_genesis_instance(pid: int, transport: str = "gateway", target_job: str | None = None) -> dict[str, Any]:
     """Attach a Genesis PID using the Gateway base layer or Socket advanced layer."""
@@ -459,8 +626,17 @@ def select_genesis_instance(pid: int, transport: str = "gateway", target_job: st
         if _session_quarantined:
             raise RuntimeError('Genesis cleanup is unverified; inspect Genesis and confirm the script has exited before restarting the MCP service. Manually restart Genesis only if needed.')
         config = genesis_setup.load_config()
+        config_source = 'configuration file' if config else None
         if not config:
-            raise RuntimeError("请先运行 configure_genesis。")
+            # A sandboxed host can have an unwritable/redirected %APPDATA%, so a
+            # configuration saved by an earlier unrestricted run is invisible
+            # here. The selected PID's own installation path (from its window or
+            # image) is better evidence than refusing to connect.
+            config = _configure_from_window_evidence(pid)
+            config_source = 'window evidence' if config else None
+        if not config:
+            raise RuntimeError('请先运行 configure_genesis（本进程看不到已保存的安装路径；'
+                               '也可用 configure_genesis(installation_path=..., version=...) 重新保存）。')
         genesis_setup.apply_config(config)
         selected = _verify_genesis_pid(pid, config)
 
@@ -491,7 +667,7 @@ def select_genesis_instance(pid: int, transport: str = "gateway", target_job: st
                 raise probe_error
             result = {"status": "connected", "transport": "socket", "instance": selected,
                       "target_job": target_job, "target_job_opened": False,
-                      "temporary": True,
+                      "temporary": True, "config_source": config_source,
                       "gateway_preserved": channel_state.get('gateway_lost') is not True}
             result.update(channel_state)
             return result
@@ -535,6 +711,7 @@ def select_genesis_instance(pid: int, transport: str = "gateway", target_job: st
             "instance": selected,
             "target_job": target_job,
             "target_job_opened": False,
+            "config_source": config_source,
         }
 
 
@@ -625,6 +802,12 @@ def _execute_genesis_command(root: Any, channel: str, command: str) -> dict[str,
         "readans": _json_value(root.READANS) if error is None else None,
         "comans": _json_value(root.COMANS) if error is None else None,
     }
+    if error and any(token in error.lower() for token in
+                     ('timed out', 'unusable', 'not running', 'closed', 'broken pipe', 'write failed')):
+        result['transport_lost'] = True
+        result['hint'] = ('The Gateway channel died; the next call restarts it automatically. '
+                          'This command was not retried, so a write may or may not have been applied — '
+                          'read the data back before repeating it.')
     _command_history.append(result.copy())
     return result
 
@@ -671,6 +854,142 @@ def _gateway_process_alive(root: Any) -> bool | None:
         return proc.poll() is None
     except Exception:
         return None
+
+
+def _session_probe(root: Any) -> dict[str, Any] | None:
+    """Return liveness evidence for the session's target Genesis PID."""
+    pid = getattr(root, 'pid', None)
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        return genesis_setup.probe_process(pid)
+    except Exception as exc:
+        return {'pid': pid, 'alive': None, 'exit_code': None, 'error': str(exc)}
+
+
+def _lost_session_message(pid: Any, probe: dict[str, Any] | None) -> str:
+    code = probe.get('exit_code') if isinstance(probe, dict) else None
+    if isinstance(code, int):
+        detail = f' (exit code {code}, 0x{code & 0xFFFFFFFF:X})'
+    else:
+        detail = ''
+    return (f'Genesis PID {pid} is no longer running{detail}. The MCP session was reset instead of '
+            'sending commands that would time out. Start Genesis, then call '
+            'discover_genesis_instances or select_genesis_instance with the current get.exe PID.')
+
+
+def _terminate_gateway_helper() -> bool:
+    """Kill the Gateway helper process and clear the class-level channel state.
+
+    Returns True when the old helper is provably gone. Killing the helper is what
+    frees a channel the wrapper marked 'unusable' after a timeout: a daemon
+    reader thread can still own the old pipe, so only a brand-new gateway.exe
+    can safely carry the next command.
+    """
+    from GenesisInterface.GenesisClasses import Genesis
+
+    proc = getattr(Genesis, 'gateway_proc', None)
+    stopped = True
+    if proc is not None:
+        try:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=5)
+        except Exception:
+            stopped = False
+    Genesis.gateway_proc = None
+    Genesis.gateway_open = False
+    if stopped:
+        Genesis.cleanup_uncertain = False
+    return stopped
+
+
+def _mark_gateway_closed(root: Any) -> None:
+    """Record that the Gateway channel can no longer be used (class and instance)."""
+    try:
+        from GenesisInterface.GenesisClasses import Genesis
+        Genesis.gateway_open = False
+    except Exception:
+        pass
+    try:
+        root.gateway_open = False
+    except Exception:
+        pass
+
+
+def _recover_gateway_locked(root: Any) -> dict[str, Any]:
+    """Restart the Gateway helper for the same live Genesis PID.
+
+    The wrapper marks a channel unusable after a timeout; recovery is therefore
+    not "retry the read" but "replace the helper process", which is safe because
+    it only re-establishes the transport and does not replay any command.
+    """
+    if root is None or root is not _root:
+        return {'recovered': False, 'detail': 'not the active session root'}
+    probe = _session_probe(root)
+    if probe is None:
+        return {'recovered': False, 'detail': 'session PID is unknown'}
+    if probe.get('alive') is False:
+        return {'recovered': False, 'target_alive': False,
+                'detail': _lost_session_message(probe.get('pid'), probe)}
+    pid = getattr(root, 'pid', None)
+    try:
+        from GenesisInterface.GenesisClasses import Genesis
+    except Exception as exc:
+        return {'recovered': False, 'detail': f'Genesis wrapper unavailable: {exc}'}
+    try:
+        stopped = _terminate_gateway_helper()
+        if not stopped:
+            return {'recovered': False, 'detail': 'the previous Gateway helper could not be stopped'}
+        Genesis.init_gateway(pid)
+    except Exception as exc:
+        return {'recovered': False, 'detail': f'Gateway restart failed: {exc}'}
+    return {'recovered': True, 'gateway_pid': getattr(getattr(Genesis, 'gateway_proc', None), 'pid', None),
+            'target_alive': True}
+
+
+def _reset_session_locked() -> None:
+    """Drop an unusable session so the next call reports something actionable."""
+    global _root
+    try:
+        _terminate_gateway_helper()
+    except Exception:
+        pass
+    _root = None
+
+
+def _ensure_gateway_locked() -> None:
+    """Validate the Gateway session before a tool uses it.
+
+    Two failure modes used to look identical to callers: a Genesis process that
+    crashed while the orphaned gateway.exe kept the channel "open", and a channel
+    the wrapper poisoned after one slow reply. Both now have explicit handling:
+    a dead target resets the session, a merely broken transport is restarted.
+    """
+    root = _root
+    if root is None:
+        return
+    mode = getattr(getattr(root, 'mode', None), 'name', '').lower()
+    if mode != 'gateway':
+        return
+    pid = getattr(root, 'pid', None)
+    probe = _session_probe(root)
+    alive = probe.get('alive') if isinstance(probe, dict) else None
+    if alive is False:
+        _reset_session_locked()
+        raise GenesisSessionLost(_lost_session_message(pid, probe))
+    helper_alive = _gateway_process_alive(root)
+    channel_closed = getattr(root, 'gateway_open', True) is False
+    if helper_alive is not False and not channel_closed:
+        return
+    outcome = _recover_gateway_locked(root)
+    if outcome.get('recovered'):
+        return
+    _reset_session_locked()
+    raise GenesisSessionLost(
+        f'Genesis Gateway channel for PID {pid} could not be restored: {outcome.get("detail")}. '
+        'The session was reset; start Genesis if needed and call select_genesis_instance with the current PID.')
+
 
 
 def _restore_gateway_after_socket() -> dict[str, Any]:
@@ -738,11 +1057,22 @@ def _info_with_transport_fallback(args: str, unit: str) -> tuple[Any, list[str],
     try:
         return root, root.INFO(args, unit=unit), 'gateway'
     except (TimeoutError, BrokenPipeError, EOFError, OSError) as exc:
+        _mark_gateway_closed(root)
+        # INFO is a read, so one retry on a freshly restarted helper cannot
+        # duplicate a data change. Writes are never retried here.
+        outcome = _recover_gateway_locked(root)
+        if not outcome.get('recovered'):
+            raise GatewayTransportError(f'Gateway transport failed during INFO: {exc}') from exc
         try:
-            root.gateway_open = False
-        except Exception:
-            pass
-        raise GatewayTransportError(f'Gateway transport failed during INFO: {exc}') from exc
+            return root, root.INFO(args, unit=unit), 'gateway'
+        except (TimeoutError, BrokenPipeError, EOFError, OSError) as retry_exc:
+            _mark_gateway_closed(root)
+            raise GatewayTransportError(
+                f'Gateway transport failed during INFO: {exc}; the retry after restarting the '
+                f'Gateway helper also failed: {retry_exc}') from retry_exc
+        except Exception as retry_exc:
+            raise GatewayCommandError(f'Gateway INFO command failed after transport recovery: {retry_exc}') from retry_exc
+
     except Exception as gateway_error:
         message = str(gateway_error).lower()
         if not any(token in message for token in ('unsupported', 'not support', 'unknown command')):
@@ -782,9 +1112,6 @@ def _parse_info_lines(lines: list[str]) -> tuple[dict[str, Any], list[str]]:
     return data, warnings
 
 
-def _require_socket_root_locked() -> Any:
-    """Create a Socket root for a caller that will clean it up immediately."""
-    return _switch_to_socket_locked()
 @mcp.tool()
 def read_current_info(args: str, unit: str = 'mm') -> dict[str, Any]:
     """Run INFO against the currently connected Genesis session; no PID is required."""
@@ -884,6 +1211,8 @@ def run_genesis_info(args: str, unit: str = 'mm') -> dict[str, Any]:
         annotation = _catalog_annotation(validation)
         if annotation:
             result['catalog'] = annotation
+        _command_history.append({'channel': 'INFO', 'transport': transport, 'command': args,
+                                 'success': None, 'status': None, 'error': None, 'error_description': None, 'error_catalog_error': None, 'readans': None, 'comans': None})
         return result
 
 
@@ -941,17 +1270,412 @@ def run_genesis_mouse(message: str, mode: str = "p") -> dict[str, Any]:
         return {"status": status, "readans": root.READANS, "mouseans": root.MOUSEANS}
 
 
+_CONSOLE_INTEGRITY_HINT = (
+    'Live console reads require a High-integrity process: run the MCP server from a '
+    'High-integrity interpreter (e.g. C:\\Python\\Python38\\python.exe) or a venv '
+    'outside the Low-labeled tree for live console reads.')
+
+
+def _validate_console_args(**kwargs: Any) -> dict[str, Any]:
+    """Validate console-tool arguments and return the normalised values to pass down."""
+    values: dict[str, Any] = {}
+    if 'pid' in kwargs:
+        pid = kwargs['pid']
+        if pid is not None and (isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0):
+            raise ValueError('pid must be a positive integer')
+        values['pid'] = pid
+    if 'title' in kwargs:
+        title = kwargs['title']
+        if not isinstance(title, str) or len(title) > 256 or any(char in title for char in '\r\n\x00'):
+            raise ValueError('title must be a string of at most 256 characters without NUL or newlines')
+        values['title'] = title.strip()
+    if 'log_path' in kwargs:
+        log_path = kwargs['log_path']
+        if not isinstance(log_path, str) or len(log_path) > 1024:
+            raise ValueError('log_path must be a string of at most 1024 characters')
+        if any(ord(char) < 32 or ord(char) == 127 for char in log_path):
+            raise ValueError('log_path must not contain control characters or NUL')
+        values['log_path'] = log_path.strip()
+        if values['log_path']:
+            # Surface the bridge reader's allowlist at the tool boundary too:
+            # only the repository workspace/ tree, %TEMP% or a directory from
+            # GENESIS_MCP_CONSOLE_LOG_DIR may be read, and only .jsonl/.log.
+            _load_console_bridge().validate_log_path(values['log_path'])
+    if 'tail_lines' in kwargs:
+        tail_lines = kwargs['tail_lines']
+        if isinstance(tail_lines, bool) or not isinstance(tail_lines, int) or not 1 <= tail_lines <= 200:
+            raise ValueError('tail_lines must be between 1 and 200')
+        values['tail_lines'] = tail_lines
+    if 'poll_ms' in kwargs:
+        poll_ms = kwargs['poll_ms']
+        if isinstance(poll_ms, bool) or not isinstance(poll_ms, int) or not 100 <= poll_ms <= 10000:
+            raise ValueError('poll_ms must be between 100 and 10000')
+        values['poll_ms'] = poll_ms
+    if 'limit' in kwargs:
+        limit = kwargs['limit']
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+            raise ValueError('limit must be between 1 and 200.')
+        values['limit'] = limit
+    if 'since_seq' in kwargs:
+        since_seq = kwargs['since_seq']
+        if since_seq is not None and (isinstance(since_seq, bool) or not isinstance(since_seq, int) or since_seq < 0):
+            raise ValueError('since_seq must be a non-negative integer')
+        values['since_seq'] = since_seq
+    for flag in ('include_raw', 'only_failures'):
+        if flag in kwargs:
+            if not isinstance(kwargs[flag], bool):
+                raise ValueError(flag + ' must be a boolean')
+            values[flag] = kwargs[flag]
+    return values
+
+
+def _console_failure_hint(hint: Any) -> str:
+    """Keep the module's own hint and append the integrity instruction."""
+    text = hint.strip() if isinstance(hint, str) else ''
+    return (text + ' ' + _CONSOLE_INTEGRITY_HINT).strip()
+
+
+@mcp.tool()
+def list_genesis_consoles() -> dict[str, Any]:
+    """List Windows console windows (pid, process, title, is_genesis); does not connect to Genesis."""
+    import genesis_console
+    consoles = genesis_console.list_consoles()
+    return {'console_count': len(consoles), 'consoles': consoles,
+            'warning': 'Window titles and process names are observations; a Genesis-looking title does not prove the console belongs to get.exe.'}
+
+
+@mcp.tool()
+def read_genesis_console(tail_lines: int = 40, pid: int | None = None, title: str = '',
+                         include_raw: bool = False) -> dict[str, Any]:
+    """Read recent command echoes from a Genesis console in a short-lived child process; stateless and read-only.
+
+    Console ``status`` is a raw int and ``ok`` is always None: the parenthesised console value is
+    NOT a Genesis return code and is never looked up in ALL_ERRS. ``has_error``/``error_lines``
+    come from separate console diagnostic lines. Failures return ``{'ok': False, 'error', 'hint'}``
+    instead of raising. Live console reads require a High-integrity process: run the MCP server
+    from a High-integrity interpreter (e.g. ``C:\\Python\\Python38\\python.exe``) or a venv
+    outside the Low-labeled tree for live console reads. Console text is not proof of data
+    effects; confirm with INFO/FEATURES read-back.
+    """
+    import genesis_console
+    options = _validate_console_args(tail_lines=tail_lines, pid=pid, title=title,
+                                     include_raw=include_raw)
+    result = genesis_console.snapshot(pid=options['pid'], title=options['title'],
+                                      tail_lines=options['tail_lines'])
+    if not options['include_raw']:
+        for record in result.get('records', []):
+            record.pop('raw', None)
+    if result.get('ok') is False:
+        result = {**result, 'hint': _console_failure_hint(result.get('hint'))}
+    return {**result, 'include_raw': options['include_raw'],
+            'warning': 'Console text is not proof of data effects; confirm with INFO/FEATURES read-back.'}
+
+
+@mcp.tool()
+def start_genesis_console_monitor(pid: int | None = None, title: str = '',
+                                  poll_ms: int = 300, tail_lines: int = 40) -> dict[str, Any]:
+    """Start a background console sampler in a child process; poll_ms controls buffered-read latency (100-10000 ms).
+
+    Live sampling requires a High-integrity process: run the MCP server from a High-integrity
+    interpreter (e.g. ``C:\\Python\\Python38\\python.exe``) or a venv outside the Low-labeled
+    tree. Calling it while a monitor is already running returns ``ok=False``; stop it first.
+    """
+    import genesis_console
+    options = _validate_console_args(pid=pid, title=title, poll_ms=poll_ms, tail_lines=tail_lines)
+    return genesis_console.start_monitor(pid=options['pid'], title=options['title'],
+                                         poll_ms=options['poll_ms'], tail_lines=options['tail_lines'])
+
+
+@mcp.tool()
+def genesis_console_monitor_status() -> dict[str, Any]:
+    """Return console-monitor state without waiting on Genesis or acquiring the Genesis operation lock."""
+    import genesis_console
+    return genesis_console.monitor_status()
+
+
+@mcp.tool()
+def get_genesis_console_events(limit: int = 50, since_seq: int | None = None,
+                               only_failures: bool = False) -> dict[str, Any]:
+    """Return buffered console command echoes without blocking; since_seq resumes after a known record.
+
+    ``only_failures=True`` keeps records whose ``has_error`` is True, i.e. Genesis printed a
+    console diagnostic after the echo. The parenthesised status is not a return code, so ``ok``
+    stays None. ``since_seq`` applies to the monitor buffer only and is not comparable with
+    snapshot sequences.
+    """
+    import genesis_console
+    options = _validate_console_args(limit=limit, since_seq=since_seq, only_failures=only_failures)
+    return genesis_console.events(limit=options['limit'], since_seq=options['since_seq'],
+                                  only_failures=options['only_failures'])
+
+
+@mcp.tool()
+def stop_genesis_console_monitor() -> dict[str, Any]:
+    """Stop the background console sampler and reap its child process; safe to call repeatedly."""
+    import genesis_console
+    return genesis_console.stop_monitor()
+
+
+@mcp.tool()
+def get_genesis_command_history(limit: int = 20) -> list[dict[str, Any]]:
+    """Return recent COM/AUX/INFO command responses, oldest first, including status and Genesis error descriptions.
+
+    Only ``run_genesis_com``, ``run_genesis_aux`` and ``run_genesis_info`` append to the
+    in-process ring buffer (at most 200 entries); nothing is persisted and no ``_genesis_lock``
+    is taken, so the history stays readable exactly when a command is wedged.
+    """
+    options = _validate_console_args(limit=limit)
+    return list(_command_history)[-options['limit']:]
+
+
+#: ``genesis_console_bridge`` is bound on first use by ``_load_console_bridge``,
+#: because importing it imports ``genesis_console`` too: ``import server`` must
+#: stay cheap and must not import the console layer.  Importing it starts
+#: nothing (no attach, no thread, no tailer).  Tests may replace this symbol
+#: with a stub module.
+genesis_console_bridge: Any | None = None
+
+
+def _load_console_bridge() -> Any:
+    """Import ``genesis_console_bridge`` on first use; importing it starts nothing."""
+    global genesis_console_bridge
+    if genesis_console_bridge is None:
+        import genesis_console_bridge as module
+        genesis_console_bridge = module
+    return genesis_console_bridge
+
+
+#: Last direct-console-read outcome observed in this process.  Only
+#: ``read_genesis_console_auto`` records it; ``genesis_console_capture_status``
+#: reports it so it can explain the mode recommendation without attaching.
+#: ``state`` is ``'ok'``, ``'blocked'`` (integrity denial reported by the
+#: module's bridge fallback), ``'failed'`` (a different failure) or ``None``
+#: (never attempted in this process).
+_console_direct_state: dict[str, Any] = {'state': None, 'last_error': None,
+                                         'last_error_utc': None,
+                                         'last_success_utc': None}
+
+
+def _remember_console_direct_outcome(result: dict[str, Any]) -> None:
+    """Record what ``genesis_console_bridge.attach_or_bridge`` observed for the status tool."""
+    error = result.get('direct_error')
+    stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
+    if result.get('mode') == 'bridge':
+        _console_direct_state.update(
+            state='blocked',
+            last_error=str(error or 'the direct console read was denied by integrity level'),
+            last_error_utc=stamp)
+    elif result.get('mode') == 'direct' and result.get('ok'):
+        _console_direct_state.update(state='ok', last_error=None, last_error_utc=None,
+                                     last_success_utc=stamp)
+    else:
+        _console_direct_state.update(
+            state='failed',
+            last_error=str(error or 'the direct console read failed'),
+            last_error_utc=stamp)
+
+
+def _console_bridge_error(exc: BaseException, hint: str, **extra: Any) -> dict[str, Any]:
+    """Structured ``{'ok': False, 'error', 'hint'}`` for an unexpected bridge failure."""
+    payload: dict[str, Any] = {'ok': False,
+                               'error': '%s: %s' % (type(exc).__name__, exc),
+                               'hint': hint}
+    payload.update(extra)
+    return payload
+
+
+@mcp.tool()
+def read_genesis_console_bridge(log_path: str = '', limit: int = 50,
+                                since_seq: int | None = None, only_failures: bool = False,
+                                include_raw: bool = False) -> dict[str, Any]:
+    """Read the elevated tailer's JSON Lines console log; never attaches a console or connects to Genesis.
+
+    Bridge mode requires the human to start ``start_console_tailer.cmd`` once in an elevated
+    shell, because the ``.venv`` interpreter is Low integrity and ``AttachConsole`` fails with
+    ``WinError 5``; the server then only reads ``workspace/reports/genesis-console.jsonl``
+    (``DEFAULT_LOG_PATH`` when ``log_path`` is empty). Direct mode requires a High-integrity
+    server interpreter. ``since_seq`` keeps records with ``seq`` greater than the value, so pass
+    the previous ``last_seq`` back in; ``only_failures=True`` keeps records whose ``has_error``
+    is True (the parenthesised console value is not a Genesis return code, so ``ok`` stays null).
+    Console text is not proof of data effects; confirm with INFO/FEATURES read-back. Failures
+    return ``{'ok': False, 'error', 'hint'}`` instead of raising.
+    """
+    options = _validate_console_args(log_path=log_path, limit=limit, since_seq=since_seq,
+                                     only_failures=only_failures, include_raw=include_raw)
+    bridge = _load_console_bridge()
+    path = options['log_path'] or bridge.DEFAULT_LOG_PATH
+    try:
+        result = bridge.read_log(log_path=path, limit=options['limit'],
+                                 since_seq=options['since_seq'],
+                                 only_failures=options['only_failures'],
+                                 include_raw=options['include_raw'])
+    except Exception as exc:
+        return _console_bridge_error(
+            exc, 'The bridge log could not be read; check that the path is readable and that '
+                 'the elevated tailer is writing it.', log_path=path, records=[], count=0,
+            last_seq=0)
+    if not isinstance(result, dict):
+        return {'ok': False, 'error': 'genesis_console_bridge.read_log returned no payload',
+                'hint': 'Retry once; if it repeats, check the bridge module version.',
+                'log_path': path, 'records': [], 'count': 0, 'last_seq': 0, 'warnings': []}
+    return result
+
+
+@mcp.tool()
+def genesis_console_capture_status(log_path: str = '') -> dict[str, Any]:
+    """Report whether direct console reads or the bridge log are usable; starts nothing and attaches nothing.
+
+    Non-blocking and read-only: it imports ``genesis_console``, enumerates console windows
+    (``list_consoles`` never attaches), probes the bridge log file and reuses the last direct-read
+    outcome recorded by ``read_genesis_console_auto`` in this process. It never starts the
+    elevated tailer, never attaches a console and takes no ``_genesis_lock``. ``ok`` only says a
+    capture path could be observed (console API imported or a bridge log exists), not that Genesis
+    is healthy. ``recommended_mode`` is ``'direct'`` or ``'bridge'``. Bridge mode requires the
+    human to start ``start_console_tailer.cmd`` once in an elevated shell; direct mode requires a
+    High-integrity server interpreter. Console text is not proof of data effects; confirm with
+    INFO/FEATURES read-back.
+    """
+    options = _validate_console_args(log_path=log_path)
+    bridge = _load_console_bridge()
+    path = options['log_path'] or bridge.DEFAULT_LOG_PATH
+
+    state = _console_direct_state['state']
+    direct: dict[str, Any] = {
+        'state': state or 'unknown',
+        'possible': {'ok': True, 'failed': True, 'blocked': False}.get(state),
+        'module': 'genesis_console',
+        'imported': False,
+        'console_count': 0,
+        'genesis_consoles': [],
+        'last_error': _console_direct_state['last_error'],
+        'last_error_utc': _console_direct_state['last_error_utc'],
+        'last_success_utc': _console_direct_state['last_success_utc'],
+        'error': None,
+        'note': {
+            'ok': 'the last direct console read succeeded in this process',
+            'blocked': ('the last direct read was denied by integrity level, so bridge mode is '
+                        'required here'),
+            'failed': ('the last direct read failed for a reason other than integrity level; a '
+                       'bridge log is not substituted for that'),
+            'unknown': ('no direct console read has been attempted by read_genesis_console_auto '
+                        'in this process'),
+        }.get(state or 'unknown'),
+    }
+    try:
+        import genesis_console
+        consoles = genesis_console.list_consoles()
+    except Exception as exc:
+        direct['error'] = '%s: %s' % (type(exc).__name__, exc)
+        direct['note'] = 'the console API could not be imported or enumerated in this process'
+    else:
+        direct['imported'] = True
+        direct['console_count'] = len(consoles)
+        direct['genesis_consoles'] = [console for console in consoles
+                                      if isinstance(console, dict) and console.get('is_genesis')]
+    if not direct['imported']:
+        # No console layer in this process means no direct read is possible now,
+        # whatever an earlier attempt recorded.
+        direct['possible'] = False
+
+    try:
+        bridge_state: dict[str, Any] = dict(bridge.probe_log(path))
+    except Exception as exc:
+        bridge_state = {'ok': False, 'log_path': path, 'exists': False,
+                        'error': '%s: %s' % (type(exc).__name__, exc),
+                        'hint': 'Check the bridge log path and retry.'}
+    bridge_state.setdefault('log_path', path)
+    for key, factory in (('start_command', getattr(bridge, 'start_command', None)),
+                         ('stop_path', getattr(bridge, 'stop_path_for', None))):
+        if callable(factory):
+            try:
+                bridge_state[key] = factory(path)
+            except Exception:
+                pass
+
+    if direct['possible'] is True:
+        recommended_mode = 'direct'
+    elif direct['possible'] is False:
+        recommended_mode = 'bridge'
+    else:
+        recommended_mode = 'bridge' if bridge_state.get('exists') else 'direct'
+
+    if recommended_mode == 'direct':
+        next_step = ('Call read_genesis_console_auto(); it reads the console directly and switches '
+                     'to the bridge log only when integrity level denies the attach.')
+    elif bridge_state.get('exists'):
+        next_step = ('Call read_genesis_console_auto() to read the bridge log; if no new line '
+                     'appears, restart the elevated tailer with start_console_tailer.cmd.')
+    else:
+        next_step = ('Start the elevated tailer once by running start_console_tailer.cmd in an '
+                     'elevated shell (or use a High-integrity server interpreter), then call '
+                     'read_genesis_console_auto().')
+
+    return {'ok': bool(direct['imported'] or bridge_state.get('exists')),
+            'direct': direct, 'bridge': bridge_state,
+            'recommended_mode': recommended_mode, 'next_step': next_step}
+
+
+@mcp.tool()
+def read_genesis_console_auto(tail_lines: int = 40, pid: int | None = None, title: str = '',
+                              log_path: str = '') -> dict[str, Any]:
+    """Read a Genesis console directly, falling back to the bridge log only on integrity denial.
+
+    ``mode`` is always reported: ``'direct'`` when the console read worked, ``'bridge'`` when the
+    attach was denied by integrity level (``WinError 5`` / ``ERROR_ACCESS_DENIED`` /
+    ``AttachConsole``) and the JSON Lines log was read instead; a fallback keeps the original
+    ``direct_error``. Any other direct failure is reported as ``mode='direct'`` with ``ok=False``,
+    and a possibly stale log is never substituted. Bridge mode requires the human to start
+    ``start_console_tailer.cmd`` once in an elevated shell; direct mode requires a High-integrity
+    server interpreter. This is the recommended console entry point. Console text is not proof of
+    data effects; confirm with INFO/FEATURES read-back. Failures return ``{'ok': False, 'error',
+    'hint'}`` instead of raising.
+    """
+    options = _validate_console_args(tail_lines=tail_lines, pid=pid, title=title,
+                                     log_path=log_path)
+    bridge = _load_console_bridge()
+    path = options['log_path'] or bridge.DEFAULT_LOG_PATH
+    try:
+        result = bridge.attach_or_bridge(pid=options['pid'], title=options['title'],
+                                         log_path=path, tail_lines=options['tail_lines'])
+    except Exception as exc:
+        return _console_bridge_error(
+            exc, 'The console read failed before it could report a mode; retry once, then call '
+                 'genesis_console_capture_status().', log_path=path, mode='direct',
+            direct_error=None)
+    if not isinstance(result, dict):
+        return {'ok': False,
+                'error': 'genesis_console_bridge.attach_or_bridge returned no payload',
+                'hint': 'Retry once; if it repeats, check the bridge module version.',
+                'mode': 'direct', 'direct_error': None, 'records': [], 'count': 0,
+                'last_seq': None, 'log_path': path}
+    result = dict(result)
+    result.setdefault('mode', 'direct')
+    result.setdefault('direct_error', None)
+    _remember_console_direct_outcome(result)
+    return result
+
+
 @mcp.tool()
 def analyze_genesis_context(job_name: str | None = None, step_name: str | None = None) -> dict[str, Any]:
     """Collect a compact read-only Job/Step/Layer summary for script planning."""
     with _genesis_lock:
         root = _get_root()
+        context: dict[str, Any] | None = None
         if not job_name or not step_name:
-            process_context = genesis_setup.inspect_instance_context(getattr(root, 'pid', 0))
-            job_name = job_name or process_context.get('job')
-            step_name = step_name or process_context.get('step')
+            context = genesis_setup.inspect_instance_context(getattr(root, 'pid', 0))
+            job_name = job_name or context.get('job')
+            step_name = step_name or context.get('step')
         if not job_name or not step_name:
-            raise ValueError('Job and Step are required or must be readable from the selected Genesis process')
+            state = (context or {}).get('context_state')
+            if state == 'no_job_open':
+                raise ValueError('Genesis 当前没有打开 Job（内存字段可读但为空）。'
+                                 '请先打开 Job，或显式传入 job_name/step_name。')
+            if state == 'job_open_no_step':
+                raise ValueError(f'Job {context.get("job")} 已打开，但当前没有打开 Step。'
+                                 '请打开 Step，或显式传入 step_name。')
+            raise ValueError('Job and Step are required, and the process-memory context could not be '
+                             f'read ({(context or {}).get("context_note") or "unknown reason"}). '
+                             'Pass job_name/step_name explicitly.')
         job = _get_job(root, job_name)
         steps = job.steps
         if step_name not in steps:
@@ -979,13 +1703,6 @@ def analyze_genesis_context(job_name: str | None = None, step_name: str | None =
         if matrix_error:
             result['matrix_error'] = matrix_error
         return result
-
-
-    """Return recent COM/AUX command responses, including status and Genesis error descriptions."""
-    if not 1 <= limit <= 200:
-        raise ValueError("limit must be between 1 and 200.")
-    with _genesis_lock:
-        return list(_command_history)[-limit:]
 
 
 def _parse_genesis_error_catalog(text: str) -> dict[int, str]:
@@ -1354,6 +2071,7 @@ def read_layer_features(job_name: str, step_name: str, layer_name: str, unit: st
                      + (' INFO units were omitted; output units are unspecified.' if not unit else ''))}
 
 
+# Not merged with feature_analysis.parse_feature_info: same raw FEATURES lines, but different output shape.
 def _analyze_feature_records(lines: list[str]) -> dict[str, Any]:
     """Parse documented indexed primitive fields; retain raw data on any error."""
     features: list[dict[str, Any]] = []
@@ -1480,11 +2198,34 @@ def inspect_current_geometry(unit: str = 'mm') -> dict[str, Any]:
         jobs = root.jobs
         from GenesisInterface.GenesisClasses import Genesis
         current_job = Genesis.get_current_job()
+        job_state = getattr(Genesis, 'last_context_state', '') or ''
         current_step = Genesis.get_current_step()
+        step_state = getattr(Genesis, 'last_context_state', '') or ''
+        context_error = getattr(Genesis, 'last_context_error', '') or ''
+        unreadable = 'unreadable' in (job_state, step_state)
+        suffix = '' if not unreadable else (f': {context_error}' if context_error
+                                            else ': process memory could not be read')
         if not current_job or current_job not in jobs:
-            raise RuntimeError('current Genesis Job is not available from the active session')
+            if job_state == 'empty':
+                raise RuntimeError(
+                    'Genesis 当前没有打开 Job（内存字段可读但为空），因此没有“当前 Job”可查。'
+                    '请先在 Genesis 中打开 Job，或显式传 job_name/step_name：'
+                    'run_genesis_info("-t root -d JOBS_LIST") 取料号，'
+                    '再 query_step_geometry(job_name=..., step_name=...)。')
+            raise RuntimeError(
+                'current Genesis Job is not available from the active session' + suffix
+                + '。Job/Step 名称可直接由用户提供：先 run_genesis_info("-t root -d JOBS_LIST") 取料号，'
+                  '再 query_step_geometry(job_name=..., step_name=...) 指定 Step。')
         if current_step not in jobs[current_job].steps:
-            raise RuntimeError('current Genesis Step is not available from the active session')
+            if step_state == 'empty':
+                raise RuntimeError(
+                    f'Job {current_job} 已打开，但当前没有打开 Step（内存字段可读但为空）。'
+                    '请在 Genesis 中打开 Step，或显式传 step_name：'
+                    f'query_step_geometry(job_name="{current_job}", step_name="...")。')
+            raise RuntimeError(
+                f'current Genesis Step is not available from the active session (job {current_job})'
+                + suffix
+                + '。请显式传入 step_name，例如 query_step_geometry(job_name="...", step_name="...")。')
     return query_step_geometry(current_job, current_step, None, unit)
 @mcp.tool()
 def query_step_geometry(job_name: str, step_name: str, layer_names: list[str] | None = None, unit: str = 'mm') -> dict[str, Any]:

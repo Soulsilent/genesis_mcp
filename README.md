@@ -79,9 +79,27 @@ MCP 内置了一份 INFO 内定变量目录（数据源：[genesis_info_catalog_
 宿主若把 MCP 服务作为受限子进程运行（例如桌面客户端的沙箱），会出现“看起来连不上”的三类现象；本版本已针对性处理：
 
 - **配置写入**：`save_config` 不再使用 `tempfile.mkstemp`。受限环境里对 `%APPDATA%` 的独占创建可能一直阻塞（曾表现为 `configure_genesis` 永久挂起并占住 Genesis 操作锁），现在改为“可写探测 + 普通文件写入 + `os.replace`”。配置路径按以下顺序选择：环境变量 `GENESIS_MCP_CONFIG` → `%APPDATA%\Genesis CAM MCP\config.json` → 项目 `workspace\config.json` → 临时目录。读取时优先采用已存在且可写的配置。
-- **实例枚举**：受限令牌可能让 `EnumProcesses`、`tasklist`、WMI 都看不到 `get.exe`，于是 `discover_genesis_instances` 返回 0 个实例。这是权限限制而非 Genesis 未启动；请用系统工具取得 PID 后直接 `configure_genesis(..., pid=PID)` / `select_genesis_instance(pid, ...)`。
-- **进程内存读取**：`inspect_genesis_instance_context` 与 `compare_genesis_instance_context` 需要读 `get.exe` 内存，受限令牌下可能被拒绝；`OpenProcess` 现按 `PROCESS_ALL_ACCESS → QUERY_INFORMATION|VM_READ → VM_READ` 逐级降级。即使内存不可读，Gateway 通讯、`run_genesis_info`、`list_jobs`、`query_step_geometry` 等仍可正常工作。
+- **实例枚举**：受限令牌可能让 `EnumProcesses`、`tasklist`、WMI 都看不到 `get.exe`。现在 `discover_genesis_instances` 会先枚举桌面顶层窗口（`EnumWindows` 不受该限制），从窗口属主或标题里的 `pid:<n>` 取得候选并用镜像路径确认；若窗口也找不到，才退回进程枚举，并用已知 PID 的存活探测说明“Genesis 已退出”还是“枚举被限制”。仍可手工 `configure_genesis(..., pid=PID)` / `select_genesis_instance(pid, ...)`。
+- **进程内存读取**：`inspect_genesis_instance_context` 与 `compare_genesis_instance_context` 需要读 `get.exe` 内存；`OpenProcess` 按 `PROCESS_ALL_ACCESS → QUERY_INFORMATION|VM_READ → VM_READ` 逐级降级，并在失败时返回具体原因而不是空字符串。即使内存不可读，Gateway 通讯、`run_genesis_info`、`list_jobs`、`query_step_geometry` 等仍可正常工作。
 - **PID 校验**：`verify_get_exe_pid` 在 psutil 被拒时退化为 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` 存在性校验，不再把可连接的 PID 误判为不存在。
+- **崩溃后的“假连接”**（现场故障根因）：Genesis 崩溃退出后，`get.exe` 的进程对象会因为仍有句柄而被 `OpenProcess` 打开，而遗留的 `gateway.exe` 还端着管道。旧版本因此始终报告 `connected: true`，第一次命令把 10 秒超时耗满并把通道标记为不可用，之后每次工具调用都报 “channel is unusable”，看起来就是“读不到已经打开的 Job/Step”。现在：
+  - `probe_process(pid)` 用 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `GetExitCodeProcess` 区分“在运行 / 已退出（含退出码）/ 无法判定”，不依赖进程枚举；
+  - `verify_get_exe_pid` 与 `Genesis.init_gateway` 对已退出的 PID 立即拒绝（毫秒级），不再建立必然超时的连接；
+  - `_get_root` 在每次使用会话前先做存活校验：目标已退出则清理并抛 `GenesisSessionLost`（提示用新的 `get.exe` PID 重连），通道被标记不可用则杀死旧 helper 并为同一 PID 重启一个（`INFO` 读操作允许重试一次，写命令绝不自动重试，只提示结果不确定）。
+- **PID 发现（窗口列表）**：进程枚举被沙箱挡住时，`discover_instances_from_windows()` 仍可枚举桌面顶层窗口；它同时检查窗口属主进程和标题里的 `pid:<n>`（Genesis 在 X 服务器下的标题写法），并用镜像路径确认目标是 `get.exe`，再据此推断安装目录与版本。现场实测：`EnumProcesses`/`tasklist`/WMI 都看不到 `get.exe`，而窗口列表在 30 毫秒内给出唯一候选 `30120 → C:\genesis\e105`。`discover_genesis_instances` 与 `configure_genesis` 现在优先用窗口证据，枚举只作为兜底。
+- **psutil 会让本进程失去读 `get.exe` 内存的权限**（现场实测，重要）：同一个进程里，`import psutil` 之前 `OpenProcess(0x0410, get.exe)` 成功、之后报 WinError 5；换个编译扩展（`pydantic_core`、`win32api`）都不会，且该限制会被子进程继承。因此 Job/Step 读取链路刻意不导入 psutil：`Public.PublicFuncs`/`GenesisInterface` 的 `import psutil` 改为惰性导入，连接校验只用 `OpenProcess`/`GetExitCodeProcess`，窗口发现只用 `user32.EnumWindows`。若某条路径仍加载了 psutil，`__read` 会再让一个只导入标准库的新解释器（`process_context_reader.py`）去读，并把两次失败原因写进 `Genesis.last_context_error`。
+- **“读不到”与“没打开”分开报**：`inspect_genesis_context` / `inspect_current_geometry` / `analyze_genesis_context` 现在按字段给出三态，而不是用一个空字符串代表全部情况：
+
+  | `job_state` / `step_state` | 含义 | 返回 |
+  |---|---|---|
+  | `open` | 读到值 | `job`/`step` 有内容 |
+  | `empty` | 内存可读、字段为空 | `context_state: no_job_open` 或 `job_open_no_step`，提示去打开 Job/Step |
+  | `unreadable` | 权限被拒或地址映射不符 | `context_state: unreadable` + `job_error`/`step_error` 原文 |
+
+  因此“Job 开着但 Step 没开”会明确报成 `job_open_no_step`（并带上 Job 名），不会被误报成权限问题；只有真的读不到才是 `unreadable`。读取实现上，`ReadProcessMemory` 成功但内容为空会返回 `('', None)`，失败才返回错误串。
+- **沙箱内的 MCP 读不到 `get.exe` 内存（本机现状）**：DSH 启动的 MCP 服务是受限令牌子进程——`%APPDATA%` 不可写（配置落到 `workspace\config.json`），且宿主令牌直接用 `OpenProcess` 也拿不到 `get.exe` 的 VM_READ，其子进程继承同一限制。此时“当前 Job/Step”无法自动探测，工具会明确返回原因（`OpenProcess … denied at every access level`），并提示改用 `run_genesis_info("-t root -d JOBS_LIST")` 取料号、再显式传 `job_name`/`step_name`；`analyze_genesis_context`、`query_step_geometry`、`get_step_info`、`get_layer_info` 等只读工具都不需要进程内存。要让“当前 Job/Step”恢复自动识别，需要让 MCP 服务以非受限方式运行（另一种做法是直接用本项目仓库的 `python server.py` 在受限环境之外运行）。
+
+因此受限环境下的推荐顺序是：`discover_genesis_instances`（窗口优先）→ `select_genesis_instance(pid, "gateway")` → `inspect_genesis_context`/`analyze_genesis_context` 取当前 Job/Step → Gateway 查询。现场实测（Genesis 10.05、PID 30120）：窗口发现 0.03 秒、Gateway 连接 0.01 秒、`INFO -t root -d JOBS_LIST` 返回 489 个 Job、当前上下文读出 `job=s1t13241va / step=orig`、20 个图层与 30 行 Matrix、`disconnect` 正常。
 
 ### 传输与命令层的现场修正（Genesis 10.05 实测）
 
@@ -90,14 +108,46 @@ MCP 内置了一份 INFO 内定变量目录（数据源：[genesis_info_catalog_
 - **面积计算输出格式**：Genesis 10.05 的 `copper_area` 只在 COMANS 返回总面积，逐层数值写在 out_file（`1st layer copper : 41.369 sq/mm (2%)`），且没有 `Total copper`/`Percentage` 行。原解析假定 COMANS 有两个数值并直接索引，导致 `IndexError`。现按多种输出格式容错解析，缺失项返回 `warnings` 而不是异常；单层暴露面积只在报告中给出总面积，逐层字段会标注未返回。
 - **Job 导出**：`export_job` 只接受**已存在目录**作为 `path`，直接传文件路径返回 112111 “Export directory does not exist or not writable”。`export_job_archive` 现把目标父目录交给 Genesis，再把 `<job>.tgz` 改名为调用方指定的文件名。
 - **脚本执行状态码**：`script_run` 对“正常结束”和“脚本抛异常”都返回 10004（`$gen_csh 10004 Script exited`），状态码本身无法区分成败。`run_genesis_script` 现把该状态标记为 `success: null` + `outcome: script_exited` 并提示用回读确认效果。
+- **已知缺陷：`run_genesis_script` 传反了 `name`/`params`**（2026-11 现场实测）：`script_run` 的 `name=` 是**要运行的程序**，`params=` 才是脚本路径（项目里启动 Socket 的 `run_socket_server` 就是 `name=sys.executable, params=<脚本>`）。当前 `run_genesis_script` 生成的是 `name=<脚本.py>,params=…`，Genesis 直接回 10004 而**脚本根本没有执行**（现场让脚本往 3 个路径写文件，全部未生成）。在修复前，请改用：
+  `run_genesis_com("script_run,name=<python.exe>,dirmode=global,params=<脚本路径>")` —— 现场该写法返回 `status: 0`，脚本正常执行，可写 `workspace`（沙箱只放行工作区），再用 `read_genesis_script` 读回结果。注意：这样启动的脚本进程**继承同一受限令牌**（`EnumProcesses` 只看到 41 个进程、`OpenProcess(get.exe)` 报 WinError 5），所以脚本方式并不能绕过沙箱去读当前 Job/Step。
 
-因此受限环境下的推荐顺序是：用系统工具找 PID → `configure_genesis(pid=...)` → `select_genesis_instance(pid, "gateway")` → Gateway 查询。现场实测（Genesis 10.05、受限子进程）该路径 `configure` 约 0.1 秒完成、Gateway 连接成功、`INFO -t root -d JOBS_LIST` 返回 489 个 Job、`disconnect` 正常。
+现场（Genesis 10.05、受限子进程）`configure_genesis` 约 0.1 秒完成，Socket 也可在同一 PID 上用 Gateway 启动的 `script_run` 读取同一条 INFO。
 
 INFO 的 `mm` 和 `inch` 会显式传给命令；空字符串省略单位参数，具体默认单位由 Genesis 决定，结果不应假定为某一种单位。当地 InCAM 参考资料列出 `inch`、`mm` 为输出单位，Genesis 10.05 现场兼容性仍需实际验证。
 
 `query_step_geometry(job_name, step_name, layer_names=None, unit='mm')` 可一次返回指定或自动发现的全部 Step 图层分析；每层包含原始 FEATURES、圆/线/弧计数、文本和铜皮记录、摘要及解析警告。该读取直接使用当前 Genesis 会话，不需要 PID；读取按层执行，不是跨层原子快照。
 
 `compare_single_primitive_readback(before, after, unit)` 是离线只读比较工具：在有限的无属性单行 L/P/A 快照中，仅当观察到恰好一条原始记录新增且无删除时报告 `single_addition_observed`。它不匹配期望坐标、不证明完整快照、几何等价、来源或用户授权；文本、铜皮、属性、并发编辑和不支持记录会返回不确定。
+
+### Genesis 控制台 / CMD 回显监控（只读）
+
+控制台监控在**子进程**中附着 Genesis 的 `get.exe` 控制台并读取命令回显，与本进程的 Gateway/Socket 通道无关；因此它**不需要**连接、不加 Genesis 操作锁，也不会因为某条命令卡住而失联。绝不建议在 MCP 进程内 `AttachConsole`：那会改变本进程的标准句柄并破坏 stdio 传输。
+
+| 工具 | 作用 |
+|---|---|
+| `list_genesis_consoles()` | 枚举控制台窗口：pid、进程名、标题、是否像 Genesis；不连接 Genesis。 |
+| `read_genesis_console(tail_lines=40, pid=None, title='', include_raw=False)` | 一次性快照最近命令回显（无状态）；`include_raw=True` 才返回原始行。 |
+| `start_genesis_console_monitor(pid=None, title='', poll_ms=300, tail_lines=40)` | 启动后台采样子进程；`poll_ms` 100–10000。 |
+| `genesis_console_monitor_status()` | 采样状态；不等待 Genesis 锁。 |
+| `get_genesis_console_events(limit=50, since_seq=None, only_failures=False)` | 读取缓冲事件，非阻塞；`since_seq` 用于续读。 |
+| `stop_genesis_console_monitor()` | 停止采样并回收子进程；可重复调用，服务退出时自动执行。 |
+| `get_genesis_command_history(limit=20)` | 本进程最近 200 条 COM/AUX/INFO 应答（含状态码与错误描述），不加 Genesis 锁。 |
+| `read_genesis_console_bridge(log_path='', limit=50, since_seq=None, only_failures=False, include_raw=False)` | 读取高完整性 tailer 写出的 JSONL 日志（日志桥）；`since_seq` 增量续读、`only_failures` 只看带控制台诊断的记录。 |
+| `read_genesis_console_auto(tail_lines=40, pid=None, title='', log_path='')` | 推荐的统一入口：先直连，仅当完整性/权限拒绝时回退日志桥，并始终报告 `mode` 与原始 `direct_error`。 |
+
+用法示例（只读、无需连接 Genesis）：
+
+```text
+list_genesis_consoles()
+read_genesis_console(tail_lines=30)                 # 自动定位 get.exe 控制台
+start_genesis_console_monitor(poll_ms=300)
+get_genesis_console_events(limit=20, only_failures=True)
+stop_genesis_console_monitor()
+```
+
+**安全边界**：控制台文本只是回显，不能证明命令是否真的改动了数据，也不能替代 INFO/FEATURES 回读；控制台缓冲区会回卷、按窗口宽度换行，`status` 可能缺失或被截断。判定写入结果请用 `run_genesis_info` 读回。`get.exe` 重启后 PID 变化，必须 `stop_genesis_console_monitor()` 后用新 PID 重新启动采样。控制台里的 `(<status>)` 只是回显值，不是 Genesis 返回码，记录中的 `ok` 恒为 `null`，不能当作成功/失败判据。在本机 Low 完整性解释器中读取会返回 `AttachConsole(...) failed (WinError 5)`；需要实时控制台时，应从 High 完整性解释器（例如 `C:\Python\Python38\python.exe`）或不在 Low 标记目录树中的 venv 启动 MCP 服务。
+
+**低权限环境：日志桥**。本仓库 `.venv` 的解释器带 Low 完整性标签（从启动它的父进程继承），因此 `AttachConsole(get.exe)` 一律返回 `WinError 5`，它派生的子进程也继承同一令牌，换子进程没有用。解决办法是在管理员 Shell 里**人工启动一次**提升权限的 tailer：`start_console_tailer.cmd`（可加 `--pid <PID>`；脚本自己请求 UAC 提升）。tailer 附着 Genesis 控制台，把解析后的记录逐行追加到 `workspace/reports/genesis-console.jsonl`（JSON Lines，`genesis_console_bridge.DEFAULT_LOG_PATH`）；低权限的 MCP 服务只读这个文件，不需要任何控制台权限。之后用 `read_genesis_console_auto()` 读取：完整性拒绝时它自动回退到日志并保留 `direct_error`，`genesis_console_capture_status()` 不启动、不附着，只给出 `recommended_mode` 与一句 `next_step`。tailer 是独立外部进程，MCP 服务退出不会停止它，用 `start_console_tailer.cmd --stop` 干净停止。详见 [docs/console-monitor.md](docs/console-monitor.md)。
 
 ### 图形写入安全约定
 
@@ -138,6 +188,7 @@ MCP 接口分为两层：**Gateway 是基础接口层**，用于连接 PID、INF
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests
+.\.venv\Scripts\python.exe -B scripts\verify_console_monitor.py --via-server
 .\.venv\Scripts\python.exe -m py_compile server.py genesis_setup.py GenesisInterface\GenesisClasses.py
 ```
 
@@ -183,7 +234,7 @@ MCP 可结合 Genesis 当前现场数据辅助大模型编写脚本：先调用 
 4. Socket 只能在已有 Gateway 基础连接内短暂使用，操作结束立即清理；不能单独以 Socket 作为 MCP 基础连接。
 
 
-同步 Genesis 工具在线程中执行，以免单个慢调用阻塞 MCP 事件循环；但 Genesis 操作仍由同一进程锁串行化，卡住的命令可能使其他 Genesis 命令等待，线程化不能取消或回滚命令。环境检查无需 Genesis 锁。修改服务代码后须重新加载现有 MCP 服务，旧进程不会自动采用新代码。
+同步 Genesis 工具在线程中执行，以免单个慢调用阻塞 MCP 事件循环；但 Genesis 操作仍由同一进程锁串行化，卡住的命令可能使其他 Genesis 命令等待，线程化不能取消或回滚命令。环境检查无需 Genesis 锁。控制台工具与 `get_genesis_connection_status` 一样不取 Genesis 操作锁。修改服务代码后须重新加载现有 MCP 服务，旧进程不会自动采用新代码。
 
 OCR 保持启用且不自动绕过 PowerShell 执行策略。脚本位于移动磁盘时，RemoteSigned 可能要求签名；如遇签名错误，应由环境管理员按组织策略使用受信任的代码签名证书签署脚本或批准合规安装方式，再重新测试。不要将屏幕文字非空误认作 Genesis 窗口身份的可靠证明。
 
@@ -209,6 +260,16 @@ OCR 保持启用且不自动绕过 PowerShell 执行策略。脚本位于移动�
 - `run_genesis_aux`：执行任意原生 AUX 指令；返回状态码、Genesis 错误描述、READANS 和 COMANS。
 - `run_genesis_pause` / `run_genesis_mouse`：需要已连接 Socket 会话；交互提示可能阻塞，使用前请确保用户在 Genesis 界面旁。
 - `analyze_genesis_cmd_log`：分析粘贴的 Genesis CMD 输出；读取安装目录 `all/errs/ALL_ERRS`，解释可识别的非零状态码。
+- `list_genesis_consoles`：枚举控制台窗口（pid、进程名、标题、是否像 Genesis），不连接 Genesis。
+- `read_genesis_console`：一次性读取最近命令回显（无状态、只读）；`include_raw` 控制是否返回原始行，失败返回 `ok: false` 与 `hint`。
+- `start_genesis_console_monitor`：启动后台控制台采样子进程；`poll_ms` 100–10000。
+- `genesis_console_monitor_status`：控制台采样状态；不等待 Genesis 操作锁。
+- `get_genesis_console_events`：读取采样缓冲事件，非阻塞；`since_seq` 续读，`only_failures` 只保留带控制台诊断的记录。
+- `stop_genesis_console_monitor`：停止采样并回收子进程，可重复调用。
+- `get_genesis_command_history`：本进程最近 200 条 COM/AUX/INFO 应答，不加 Genesis 锁。
+- `read_genesis_console_bridge`：读取高完整性 tailer 写出的 JSONL 日志；`since_seq` 增量、`only_failures` 只看带诊断的记录。
+- `genesis_console_capture_status`：不启动、不附着，只做廉价检查并给出 `recommended_mode` 与 `next_step`。
+- `read_genesis_console_auto`：先直连、仅在完整性拒绝时回退日志桥，并保留 `direct_error`；推荐的统一入口。
 - `query_step_geometry`：自动发现或指定最多 100 个 Step 图层，一次汇总每层 FEATURES 和几何分析。
 
 通用 COM/AUX 入口不需要逐条新增 MCP 工具，可覆盖 Genesis 原生命令。可能修改或删除 CAM 数据的命令必须先说明影响并取得用户明确确认。当前这是助手／客户端的行为约定，服务端无法独立验证聊天确认来源，也无法仅凭布尔值或 MCP elicitation 的接受响应证明是人类批准；客户端可能自动生成响应。不要把原生 COM/AUX 当成已经由服务端强制授权的安全写入口。

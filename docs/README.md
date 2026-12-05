@@ -6,6 +6,7 @@
 |---|---|
 | [genesis2000-info-variables.html](genesis2000-info-variables.html) | Genesis INFO 内定变量的中文整理版：实体/数据类别/参数/选项对照表、变量速查、勘误与现场补充。可离线打开、可打印。 |
 | [genesis-mcp-technical-design.docx](genesis-mcp-technical-design.docx) | 本项目的技术设计与接口说明（0.1.0 版基线）。 |
+| [console-monitor.md](console-monitor.md) | Genesis 控制台 / CMD 回显监控（只读）：枚举与读取 `get.exe` 控制台回显的 MCP 工具、记录结构、状态码口径与排查方法。 |
 
 ## 关于未被收录的第三方资料
 

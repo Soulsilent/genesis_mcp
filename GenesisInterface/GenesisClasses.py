@@ -10,7 +10,6 @@ import socket
 import threading
 from typing import *
 from GenesisInterface.GenesisEnum import *
-import psutil
 import shlex
 from asq import query
 try:
@@ -18,6 +17,13 @@ try:
 except:
     pass
 import ctypes
+
+# psutil is imported lazily on purpose: on the customer Windows host, a process that
+# has imported psutil is denied PROCESS_VM_READ on unrelated processes such as
+# get.exe (measured: OpenProcess(0x0410, get.exe) -> WinError 5 after
+# `import psutil`, while a psutil-free process reads the field fine, and the
+# denial is inherited by child processes). The Job/Step read path therefore
+# must not load psutil; liveness uses OpenProcess/GetExitCodeProcess instead.
 
 #region 自动调试的root获取
 def getGenesisRoot() -> 'Root':
@@ -126,6 +132,10 @@ class Genesis:
     gateway_open = False  # 检测是否已存在一个网关连接
     gateway_proc = None  # gateway连接子线程
     _gateway_communication_lock = threading.RLock()
+    #endregion
+    #region 进程级 Job/Step 读取状态
+    last_context_error = ''  # 上一次读取失败的原因；空字符串表示最近一次读取没有失败
+    last_context_state = ''  # 'open'（有值）/ 'empty'（可读但为空，即未打开）/ 'unreadable'（读不到）
     #endregion
     #region 类析构函数 释放资源
     @classmethod
@@ -324,14 +334,31 @@ class Genesis:
         Genesis.sf.flush()
     #endregion
     #region 初始化gateway
+    @staticmethod
+    def _verify_target_process(pid) -> None:
+        """确认 PID 是运行中的 Genesis 进程（只读探针，不导入 psutil）。
+
+        psutil/WMI 枚举在受限沙箱里可能看不到 get.exe，而且在本机导入 psutil
+        还会让子进程失去读 get.exe 内存的权限，所以这里只用
+        OpenProcess+GetExitCodeProcess：既能区分“在运行”和“已退出”，也不会
+        影响后续 Job/Step 读取。崩溃的进程对象在别的进程仍持有句柄时可
+        OpenProcess 成功，因此不能只凭句柄有效就认为进程活着。
+        """
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            raise RuntimeError(f'Genesis PID {pid!r} is not a positive process id')
+        probe = PublicFuncs.probe_process(pid)
+        if probe.get('alive') is True:
+            return
+        if probe.get('alive') is False:
+            code = probe.get('exit_code')
+            detail = f' (exit code {code})' if code is not None else ''
+            raise RuntimeError(f'Genesis PID {pid} has already exited{detail}; start Genesis and reconnect '
+                               'with the current get.exe PID')
+        raise RuntimeError(f'Genesis PID {pid} is unavailable: process liveness could not be verified')
+
     @classmethod
     def init_gateway(cls, pid):
-        try:
-            process = psutil.Process(pid)
-            if not process.is_running():
-                raise RuntimeError(f'Genesis PID {pid} is not running')
-        except (psutil.Error, TypeError, ValueError) as exc:
-            raise RuntimeError(f'Genesis PID {pid} is unavailable') from exc
+        cls._verify_target_process(pid)
         if Genesis.cleanup_uncertain:
             raise RuntimeError('Gateway cleanup is unverified; disconnect and inspect Genesis before reconnecting')
         if Genesis.gateway_proc is not None:
@@ -344,8 +371,7 @@ class Genesis:
             raise FileNotFoundError(f'Genesis Gateway not found: {gateway_executable}')
         if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
             raise ValueError('Genesis PID must be a positive integer')
-        if not process.is_running():
-            raise RuntimeError(f'Genesis PID {pid} exited before Gateway startup')
+        cls._verify_target_process(pid)
         hostname = socket.gethostname()
         gateway_target = f'%{pid}@{hostname}.{hostname}'
         try:
@@ -493,16 +519,85 @@ class Genesis:
             else:
                 return Genesis.__search_linux('STEP')
     #endregion
-    #region 获取内存数据
+    #region 读取进程地址数据
     @classmethod
     def __read(cls, address: int):
-        """读取进程地址数据"""
-        process_handle = ctypes.windll.Kernel32.OpenProcess(0x1F0FFF, False, Genesis.pid)
-        buf = (ctypes.c_char * 40)()
-        ctypes.windll.Kernel32.ReadProcessMemory(int(process_handle), address, buf, 40, False)
-        name = str(buf.value, encoding='utf8')
-        ctypes.windll.Kernel32.CloseHandle(process_handle)
-        return name
+        """读取进程地址数据（权限逐级降级，失败时改用隔离进程读取）
+
+        PROCESS_ALL_ACCESS 在受限令牌下常被拒绝（WinError 5），只读 Job/Step
+        只需要 PROCESS_QUERY_INFORMATION|PROCESS_VM_READ，因此逐级降级。
+        旧实现直接使用 0x1F0FFF 且忽略 OpenProcess/ReadProcessMemory 的返回值，
+        于是“读不到”表现为空字符串，调用方分不清“没有打开 Job”和“没有权限读”。
+
+        本机实测：进程一旦 import 过 psutil，系统就拒绝对 get.exe 的
+        PROCESS_VM_READ（且子进程继承该限制）。所以直接读失败时，再让一个
+        只导入标准库的新解释器去读（process_context_reader.py）。
+
+        结果分三态：'open'（读到值）、'empty'（读得到但字段为空 = 没打开
+        Job/Step）、'unreadable'（没权限/地址不符）。失败原因写入
+        Genesis.last_context_error，状态写入 Genesis.last_context_state。
+        """
+        value, error = cls.__read_direct(address)
+        if error is None:
+            Genesis.last_context_error = ''
+            Genesis.last_context_state = 'open' if value else 'empty'
+            return value
+        helper_value, helper_error = cls.__read_isolated(address)
+        if helper_error is None:
+            Genesis.last_context_error = ''
+            Genesis.last_context_state = 'open' if helper_value else 'empty'
+            return helper_value
+        Genesis.last_context_state = 'unreadable'
+        Genesis.last_context_error = error or ''
+        if helper_error:
+            Genesis.last_context_error += (f'; isolated read also failed: {helper_error}'
+                                           if Genesis.last_context_error else helper_error)
+        return ''
+
+    @classmethod
+    def __read_direct(cls, address: int) -> tuple:
+        try:
+            kernel32, handle, _access = PublicFuncs.open_process_for_read(Genesis.pid)
+        except (ValueError, OSError, TypeError) as exc:
+            return '', f'OpenProcess({Genesis.pid}) failed: {exc}'
+        if not handle:
+            return '', (f'OpenProcess({Genesis.pid}) was denied at every access level; '
+                        'Job/Step cannot be read with the current token')
+        try:
+            buffer = ctypes.create_string_buffer(256)
+            read = ctypes.c_size_t()
+            if not kernel32.ReadProcessMemory(handle, ctypes.c_void_p(int(address)), buffer, 256,
+                                              ctypes.byref(read)):
+                return '', (f'ReadProcessMemory(0x{int(address):X}) failed '
+                            f'(WinError {ctypes.get_last_error()}); the configured '
+                            'Genesis version address mapping may not match the running build')
+            if not read.value:
+                return '', f'ReadProcessMemory(0x{int(address):X}) returned no bytes'
+            raw = buffer.raw[:read.value]
+            if b'\x00' not in raw:
+                return '', f'no NUL-terminated text at 0x{int(address):X}'
+            try:
+                value = raw.split(b'\x00', 1)[0].decode('utf-8').strip()
+            except UnicodeDecodeError:
+                return '', f'memory at 0x{int(address):X} is not a text field'
+            if value and not value.isprintable():
+                return '', f'memory at 0x{int(address):X} is not a Job/Step name'
+            # Empty with no error = readable, nothing open.
+            return value, None
+        finally:
+            try:
+                kernel32.CloseHandle(handle)
+            except Exception:
+                pass
+
+    @classmethod
+    def __read_isolated(cls, address: int) -> tuple:
+        try:
+            from process_context_reader import read_via_helper
+        except Exception:
+            return '', 'isolated reader module is unavailable'
+        return read_via_helper(Genesis.pid, int(address))
+    #endregion
 
     @classmethod
     def __search_linux(cls, strType: str) -> str:

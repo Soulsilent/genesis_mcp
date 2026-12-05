@@ -5,6 +5,7 @@ import importlib.metadata
 import json
 import os
 import platform
+import re
 import tempfile
 from ctypes import wintypes
 from pathlib import Path
@@ -258,6 +259,85 @@ def _version_from_installation_path(path: str) -> str | None:
     return version + (suffix.lower() if suffix else '')
 
 
+def _windows_image_path(device_path: str) -> str | None:
+    """Translate an NT device path (\\Device\\HarddiskVolumeN\\...) to a DOS path."""
+    if not device_path:
+        return None
+    if device_path.startswith('\\\\?\\') or (len(device_path) > 1 and device_path[1] == ':'):
+        return device_path
+    try:
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.QueryDosDeviceW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    except OSError:
+        return None
+    for letter in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ':
+        drive = f'{letter}:'
+        buffer = ctypes.create_unicode_buffer(1024)
+        if not kernel32.QueryDosDeviceW(drive, buffer, 1024):
+            continue
+        target = buffer.value
+        if target and device_path.casefold().startswith(target.casefold()):
+            return drive + device_path[len(target):]
+    return None
+
+
+_WINDOW_PID_PATTERN = re.compile(r'pid:\s*(\d{1,7})', re.IGNORECASE)
+
+
+def discover_instances_from_windows(*, window_factory=None, probe_factory=None) -> list[dict[str, Any]]:
+    """Find running Genesis PIDs from the desktop window list.
+
+    Process enumeration (psutil/WMI/tasklist) can be blind under a restricted
+    token while the window list remains readable. Evidence used here:
+    - the window's owning process, when that process really is get.exe;
+    - a ``pid:<n>`` field in the title (Genesis under an X server names its
+      client PID there), verified by the same image check.
+    Only a live process whose image ends with get.exe is reported.
+    """
+    if window_factory is None:
+        from Public import PublicFuncs
+        window_factory = PublicFuncs.list_windows
+    if probe_factory is None:
+        probe_factory = probe_process
+    found: dict[int, dict[str, Any]] = {}
+    try:
+        windows = window_factory()
+    except Exception:
+        return []
+    for entry in windows:
+        try:
+            _hwnd, owner_pid, title, _visible = entry
+        except (TypeError, ValueError):
+            continue
+        candidates = [('window owner', owner_pid)]
+        match = _WINDOW_PID_PATTERN.search(str(title or ''))
+        if match:
+            candidates.append(('window title pid', int(match.group(1))))
+        for source, pid in candidates:
+            if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or pid in found:
+                continue
+            try:
+                probe = probe_factory(pid)
+            except Exception:
+                continue
+            if not isinstance(probe, dict) or probe.get('alive') is not True:
+                continue
+            image = str(probe.get('image_path') or '')
+            if not image.casefold().endswith('get.exe'):
+                continue
+            dos_path = _windows_image_path(image)
+            home = None
+            version = None
+            if dos_path:
+                exe_path = Path(dos_path)
+                if exe_path.parent.name.casefold() == 'get':
+                    home = str(exe_path.parent.parent)
+                    version = _version_from_installation_path(home)
+            found[pid] = {'pid': pid, 'image_path': dos_path or image, 'window_title': str(title),
+                          'source': source, 'installation_path': home, 'version': version}
+    return list(found.values())
+
+
 def list_running_instances() -> list[dict[str, Any]]:
     if os.name != "nt":
         raise RuntimeError("Genesis memory-address instance discovery is currently supported on Windows only.")
@@ -341,62 +421,155 @@ def list_running_instances() -> list[dict[str, Any]]:
     return instances
 
 
+def probe_process(pid: int) -> dict[str, Any]:
+    """Liveness evidence for one PID (delegates to the bundled wrapper helper).
+
+    Enumeration-based checks (psutil/WMI/tasklist) can miss a Genesis process
+    under a restricted token, while a crashed process object stays openable
+    while another process still holds a handle to it. OpenProcess plus
+    GetExitCodeProcess covers both cases without process enumeration.
+    """
+    from Public import PublicFuncs
+
+    return PublicFuncs.probe_process(pid)
+
+
+def _read_process_field(kernel32: Any, handle: Any, address: int) -> tuple[str, str | None]:
+    """Read one text field, keeping "failed read" separate from "empty field".
+
+    An empty string with ``error is None`` means the read succeeded and Genesis
+    simply has nothing open (no Job, or a Job without a Step). That distinction
+    matters: reporting "unreadable" for "nothing open" sends users chasing a
+    permissions problem that does not exist.
+    """
+    buffer = ctypes.create_string_buffer(256)
+    read = ctypes.c_size_t()
+    if not kernel32.ReadProcessMemory(handle, ctypes.c_void_p(address), buffer, 256, ctypes.byref(read)):
+        return '', f'ReadProcessMemory(0x{address:X}) failed (WinError {ctypes.get_last_error()})'
+    if not read.value:
+        return '', f'ReadProcessMemory(0x{address:X}) returned no bytes'
+    raw = buffer.raw[:read.value]
+    if b'\x00' not in raw:
+        return '', f'no NUL-terminated text at 0x{address:X}'
+    try:
+        value = raw.split(b'\x00', 1)[0].decode('utf-8').strip()
+    except UnicodeDecodeError:
+        return '', f'bytes at 0x{address:X} are not UTF-8 text'
+    if value and not value.isprintable():
+        return '', f'bytes at 0x{address:X} are not a Job/Step name'
+    return value, None
+
+
+def _read_context_field(pid: int, address: int) -> tuple[str, str | None]:
+    """Read one Job/Step field, with a psutil-free helper as the second attempt."""
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.ReadProcessMemory.argtypes = [wintypes.HANDLE, wintypes.LPCVOID, wintypes.LPVOID,
+                                           ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+    kernel32.ReadProcessMemory.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    direct_error = None
+    handle = _open_process_for_context(kernel32, pid)
+    if handle:
+        try:
+            value, error = _read_process_field(kernel32, handle, address)
+        finally:
+            kernel32.CloseHandle(handle)
+        if error is None:
+            return value, None  # readable — possibly empty
+        direct_error = error
+    else:
+        direct_error = 'OpenProcess was denied for every access level'
+    # A host process that imported psutil can lose PROCESS_VM_READ on get.exe
+    # (measured on the customer host); a fresh stdlib-only interpreter still reads it.
+    try:
+        from process_context_reader import read_via_helper
+    except Exception:
+        return '', direct_error
+    value, error = read_via_helper(pid, address)
+    if error is None:
+        return value, None
+    return '', f'{direct_error}; isolated read: {error}' if error else direct_error
+
+
 def verify_get_exe_pid(pid: int) -> dict[str, Any]:
     """Verify that *pid* is a running get.exe, tolerating a restricted token.
 
-    A sandboxed host process can be denied psutil's identity queries while still
-    being allowed to open the process with narrow rights. Existence via
-    OpenProcess is weaker evidence than psutil's name/creation-time check, so the
-    returned ``source`` says which check actually passed.
+    Liveness comes from OpenProcess/GetExitCodeProcess plus the image path, not
+    from psutil: enumeration can hide get.exe under a restricted token, a crashed
+    process object stays openable while another process holds a handle to it, and
+    — measured on the customer host — the mere act of importing psutil in this process
+    makes the OS deny PROCESS_VM_READ on get.exe, which would break the Job/Step
+    read later. A truly exited PID must be reported as exited instead of being
+    attached, because a Gateway to a dead Genesis only produces timeouts.
     """
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         raise ValueError('pid must be a positive integer')
+    if os.name == 'nt':
+        probe = probe_process(pid)
+        exit_code = probe.get('exit_code')
+        if probe.get('alive') is False:
+            detail = f' (exit code {exit_code})' if exit_code is not None else ''
+            raise ValueError(
+                f'PID {pid} has exited{detail}: it can no longer host a Genesis session; '
+                'start Genesis and use the current get.exe PID')
+        if probe.get('alive') is not True:
+            raise ValueError(f'PID {pid} is unavailable: process liveness could not be verified '
+                             f'({probe.get("error")})')
+        image = probe.get('image_path') or ''
+        if image and not image.casefold().endswith('get.exe'):
+            raise ValueError(f'PID {pid} is not a running get.exe (image: {image})')
+        return {'pid': pid,
+                'source': 'OpenProcess/GetExitCodeProcess verified get.exe process' if image
+                          else 'OpenProcess/GetExitCodeProcess liveness only; image name unavailable',
+                'image_path': image or None}
     import psutil
-    try:
-        process = psutil.Process(pid)
-        if not process.is_running() or (process.name() or '').casefold() != 'get.exe':
-            raise ValueError(f'PID {pid} is not a running get.exe')
-        return {'pid': pid, 'source': 'psutil verified get.exe process',
-                'create_time': process.create_time()}
-    except ValueError:
-        raise
-    except psutil.Error as exc:
-        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-        handle = kernel32.OpenProcess(0x1000, False, pid)
-        if not handle:
-            raise ValueError(f'PID {pid} is unavailable: {exc}') from exc
-        kernel32.CloseHandle(handle)
-        return {'pid': pid, 'source': 'restricted token; existence confirmed by OpenProcess only'}
+    process = psutil.Process(pid)
+    if not process.is_running() or (process.name() or '').casefold() not in {'get', 'gt', 'incampro'}:
+        raise ValueError(f'PID {pid} is not a running Genesis process')
+    return {'pid': pid, 'source': 'psutil verified Genesis process',
+            'create_time': process.create_time()}
 
 
 def inspect_instance_context(pid: int, *, process_factory=None, instances_factory=None) -> dict[str, Any]:
     """Read a selected PID's configured Job/Step memory fields, without a Gateway.
 
     These fields are process-level observations, not a group-to-window mapping.
+    The default path never imports psutil (see ``verify_get_exe_pid``); callers
+    that already hold a process object may pass ``process_factory`` to keep the
+    extra identity check.
     """
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         raise ValueError('pid must be a positive integer')
-    import psutil
-    if process_factory is None:
-        process_factory = psutil.Process
-    try:
-        selected = process_factory(pid)
-        creation_time = selected.create_time()
-        process_name = selected.name()
-    except psutil.Error as exc:
-        raise ValueError(f'PID {pid} is no longer available: {exc}') from exc
-    instances = list_running_instances() if instances_factory is None else instances_factory()
-    try:
-        current = process_factory(pid)
-        if current.create_time() != creation_time or current.name() != process_name:
-            raise ValueError(f'PID {pid} changed identity during context inspection')
-    except psutil.Error as exc:
-        raise ValueError(f'PID {pid} changed identity during context inspection: {exc}') from exc
-    instance = next((item for item in instances if item['pid'] == pid), None)
+    if process_factory is not None:
+        try:
+            selected = process_factory(pid)
+            creation_time = selected.create_time()
+            process_name = selected.name()
+        except Exception as exc:
+            raise ValueError(f'PID {pid} is no longer available: {exc}') from exc
+        try:
+            current = process_factory(pid)
+            if current.create_time() != creation_time or current.name() != process_name:
+                raise ValueError(f'PID {pid} changed identity during context inspection')
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f'PID {pid} changed identity during context inspection: {exc}') from exc
+    else:
+        probe = probe_process(pid)
+        exit_code = probe.get('exit_code')
+        if probe.get('alive') is False:
+            detail = f' (exit code {exit_code})' if exit_code is not None else ''
+            raise ValueError(f'PID {pid} has exited{detail}; it no longer hosts a Genesis session')
+        if probe.get('alive') is not True:
+            raise ValueError(f'PID {pid} is no longer available: {probe.get("error")}')
+    instance = None
+    if instances_factory is not None:
+        instance = next((item for item in instances_factory() if item['pid'] == pid), None)
+    read_errors: list[str] = []
     if instance is None:
         # A selected PID is authoritative for this read; process snapshots can race.
         config = apply_config()
@@ -406,42 +579,46 @@ def inspect_instance_context(pid: int, *, process_factory=None, instances_factor
         try:
             job_address = int(jobs[f"JOB_{config['version']}"], 16)
             step_address = int(steps[f"STEP_{config['version']}"], 16)
-            kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-            kernel32.OpenProcess.restype = wintypes.HANDLE
-            kernel32.ReadProcessMemory.argtypes = [wintypes.HANDLE, wintypes.LPCVOID, wintypes.LPVOID, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
-            kernel32.ReadProcessMemory.restype = wintypes.BOOL
-            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-            kernel32.CloseHandle.restype = wintypes.BOOL
-            handle = _open_process_for_context(kernel32, pid)
-            if handle:
-                try:
-                    instance = {'pid': pid, 'job': _read_process_text(kernel32, handle, job_address),
-                                'step': _read_process_text(kernel32, handle, step_address),
-                                'source': 'direct process memory read'}
-                finally:
-                    kernel32.CloseHandle(handle)
-        except (KeyError, ValueError, OSError) as exc:
+        except (KeyError, TypeError) as exc:
             raise ValueError(f'PID {pid} memory context could not be read: {exc}') from exc
-    if instance is None:
-        # Distinguish "no such process" from "process exists but a restricted
-        # token/sandbox denied memory access"; only the latter is recoverable
-        # through Gateway-only reads.
-        try:
-            import psutil
-            exists = psutil.Process(pid).is_running()
-        except Exception:
-            exists = False
-        if exists:
-            raise ValueError(
-                f'PID {pid} exists but its process memory could not be read '
-                '(restricted token or sandbox). Gateway reads such as run_genesis_info '
-                'and query_step_geometry do not require process memory; pass the PID '
-                'explicitly to configure_genesis/select_genesis_instance.')
-        raise ValueError(f'PID {pid} was not found among readable Genesis instances')
-    return {'pid': pid, 'job': instance['job'], 'step': instance['step'],
+        job, job_error = _read_context_field(pid, job_address)
+        step, step_error = _read_context_field(pid, step_address)
+        instance = {
+            'pid': pid, 'job': job, 'step': step,
+            'job_state': 'open' if job else ('unreadable' if job_error else 'empty'),
+            'step_state': 'open' if step else ('unreadable' if step_error else 'empty'),
+            'job_error': job_error, 'step_error': step_error,
             'source': 'configured process memory addresses',
-            'warning': 'Process-level values are not proof of group ownership or of the current affected layers; they may change immediately.'}
+        }
+    job_state = instance.get('job_state')
+    step_state = instance.get('step_state')
+    result = {'pid': pid, 'job': instance['job'], 'step': instance['step'],
+              'source': instance.get('source', 'configured process memory addresses'),
+              'warning': 'Process-level values are not proof of group ownership or of the current affected layers; they may change immediately.'}
+    if job_state:
+        result['job_state'] = job_state
+    if step_state:
+        result['step_state'] = step_state
+    for key, message in (('job_error', instance.get('job_error')), ('step_error', instance.get('step_error'))):
+        if message:
+            result[key] = message
+    states = (job_state, step_state)
+    if all(state in ('open', 'empty', 'unreadable') for state in states):
+        if 'unreadable' in states:
+            result['context_state'] = 'unreadable'
+            result['context_note'] = ('Job/Step 无法从进程内存读取（权限或地址映射不符）；'
+                                      '请显式传入 job_name/step_name，或改用 run_genesis_info 取料号。')
+        elif job_state == 'empty':
+            result['context_state'] = 'no_job_open'
+            result['context_note'] = ('进程内存可读，但 Genesis 当前没有打开 Job；'
+                                      '请在 Genesis 中打开 Job，或显式传入 job_name。')
+        elif step_state == 'empty':
+            result['context_state'] = 'job_open_no_step'
+            result['context_note'] = (f'Job {instance["job"]} 已打开，但当前没有打开 Step；'
+                                      '请打开 Step，或显式传入 step_name。')
+        else:
+            result['context_state'] = 'job_open_step_open'
+    return result
 
 
 def compare_instance_context(pid: int, job: str, step: str) -> dict[str, Any]:

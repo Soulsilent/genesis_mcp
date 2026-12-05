@@ -6,6 +6,7 @@ closes jobs and cannot restore the user's editor state.
 """
 from __future__ import annotations
 
+import math
 import re
 from feature_write_plan import plan_feature
 
@@ -50,6 +51,318 @@ def verify_reviewed_operation(reviewed_bytes, pid, job, step, layers, features, 
     return canonical
 
 
+# Exact command grammar for frozen feature plans.  Every accepted command must
+# be byte-for-byte derivable from the corresponding feature_write_plan builder;
+# anything else (including destructive verbs such as sel_delete_* or change_*)
+# is rejected because the verb itself is absent from the table.
+_MAX_COMMAND_LENGTH = 4096
+_MAX_FEATURE_COMMANDS = 1200
+_MAX_ATTRIBUTES = 32
+_TEXT_LIMIT = 256  # feature_write_plan._text limit
+_COORDINATE_LIMIT_MM = 2540.0
+_TEXT_SIZE_MAX_MM = 2540.0
+_SCALE_MIN = 1e-6
+_SCALE_MAX = 1000.0
+_COUNT_MAX = 10000
+# Defence in depth for feature_write_plan.MAX_PAD_COPIES: one add_pad may not
+# expand into more copies than a reviewer could inspect.  Hand-built manifests
+# are rejected here even when they bypass the planner.
+_MAX_PAD_COPIES = 1000
+# Live Genesis 10.05 probe: add_pad angle is a discrete option (30 and 45 fail
+# with 126011 Illegal option value; 0/90/180/270 are accepted).  The plan also
+# limits add_text angle to that set, so the executor mirrors it.
+_ANGLE_OPTIONS = ('0', '90', '180', '270')
+# Live Genesis 10.05 probe: add_pad dx/dy are micrometres (dx=1000 moves the
+# array element by 1 mm; dx=0.5 is also accepted) while x/y are millimetres.
+_DISTANCE_LIMIT_UM = 2540000.0
+_NUMBER_RE = re.compile(r'-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][-+]?\d+)?')
+_COUNT_RE = re.compile(r'[1-9]\d{0,4}')
+_TOKEN_RE = re.compile(r'[A-Za-z0-9_.+-]{1,128}')
+_ATTRIBUTE_NAME_RE = re.compile(r'[A-Za-z0-9_.+-]{1,128}')
+
+
+def _contains_control(value):
+    return any(ord(char) < 0x20 or 0x7f <= ord(char) <= 0x9f for char in value)
+
+
+def _finite_number(value, name):
+    if not isinstance(value, str) or len(value) > 64 or not _NUMBER_RE.fullmatch(value):
+        raise ValueError(f'{name} must be a plain decimal number')
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        raise ValueError(f'{name} must be a plain decimal number')
+    if not math.isfinite(number):
+        raise ValueError(f'{name} must be finite')
+    return number
+
+
+def _rule_coordinate(value, name):
+    if abs(_finite_number(value, name)) > _COORDINATE_LIMIT_MM:
+        raise ValueError(f'{name} must be within +/-{_COORDINATE_LIMIT_MM:g} mm')
+
+
+def _rule_distance(value, name):
+    if abs(_finite_number(value, name)) > _DISTANCE_LIMIT_UM:
+        raise ValueError(f'{name} must be within +/-{int(_DISTANCE_LIMIT_UM)} micrometres')
+
+
+def _rule_text_size(value, name):
+    number = _finite_number(value, name)
+    if not _SCALE_MIN <= number <= _TEXT_SIZE_MAX_MM:
+        raise ValueError(f'{name} must be between {_SCALE_MIN:g} and {_TEXT_SIZE_MAX_MM:g} mm')
+
+
+def _rule_scale(value, name):
+    number = _finite_number(value, name)
+    if not _SCALE_MIN <= number <= _SCALE_MAX:
+        raise ValueError(f'{name} must be between {_SCALE_MIN:g} and {_SCALE_MAX:g}')
+
+
+def _rule_count(value, name):
+    if not isinstance(value, str) or not _COUNT_RE.fullmatch(value) or int(value) > _COUNT_MAX:
+        raise ValueError(f'{name} must be an integer between 1 and {_COUNT_MAX}')
+
+
+def _rule_token(value, name):
+    if not isinstance(value, str) or not _TOKEN_RE.fullmatch(value):
+        raise ValueError(f'{name} must be a token of A-Za-z0-9_.+-')
+
+
+def _rule_text(value, name):
+    if not isinstance(value, str) or not 1 <= len(value) <= _TEXT_LIMIT:
+        raise ValueError(f'{name} must be 1 to {_TEXT_LIMIT} characters')
+    if ',' in value:
+        raise ValueError(f'{name} must not contain a comma')
+    if _contains_control(value):
+        raise ValueError(f'{name} must not contain control characters')
+
+
+def _rule_attribute_value(value, name):
+    if not isinstance(value, str) or not 1 <= len(value) <= 128:
+        raise ValueError(f'{name} must be 1 to 128 characters')
+    if ',' in value or '=' in value:
+        raise ValueError(f'{name} must not contain a comma or "="')
+    if _contains_control(value):
+        raise ValueError(f'{name} must not contain control characters')
+    if value != value.strip():
+        raise ValueError(f'{name} must not have surrounding whitespace')
+
+
+def _choice_rule(*allowed):
+    def rule(value, name):
+        if value not in allowed:
+            raise ValueError(f'{name} must be one of {"/".join(allowed)}')
+    return rule
+
+
+def _fixed_rule(expected):
+    def rule(value, name):
+        if value != expected:
+            raise ValueError(f'{name} must be {expected}')
+    return rule
+
+
+_FLAG_RULE = _choice_rule('yes', 'no')
+_POLARITY_RULE = _choice_rule('positive', 'negative')
+_MIRROR_RULE = _choice_rule('no', 'x', 'y')
+_DIRECTION_RULE = _choice_rule('cw', 'ccw')
+_ANGLE_RULE = _choice_rule(*_ANGLE_OPTIONS)
+
+_PAD_GRAMMAR = (
+    ('attributes', _FLAG_RULE), ('x', _rule_coordinate), ('y', _rule_coordinate),
+    ('symbol', _rule_token), ('polarity', _POLARITY_RULE), ('angle', _ANGLE_RULE),
+    ('mirror', _MIRROR_RULE), ('nx', _rule_count), ('ny', _rule_count),
+    ('dx', _rule_distance), ('dy', _rule_distance), ('xscale', _rule_scale),
+    ('yscale', _rule_scale),
+)
+_LINE_GRAMMAR = (
+    ('attributes', _FLAG_RULE), ('xs', _rule_coordinate), ('ys', _rule_coordinate),
+    ('xe', _rule_coordinate), ('ye', _rule_coordinate), ('symbol', _rule_token),
+    ('polarity', _POLARITY_RULE),
+)
+_TEXT_GRAMMAR = (
+    ('attributes', _FLAG_RULE), ('type', _choice_rule('string', 'canned_text')),
+    ('x', _rule_coordinate), ('y', _rule_coordinate), ('text', _rule_text),
+    ('x_size', _rule_text_size), ('y_size', _rule_text_size), ('w_factor', _rule_scale),
+    ('polarity', _POLARITY_RULE), ('angle', _ANGLE_RULE), ('mirror', _MIRROR_RULE),
+    ('fontname', _rule_token), ('ver', _fixed_rule('1')),
+)
+_CHINESE_TEXT_GRAMMAR = (
+    ('mirror', _MIRROR_RULE), ('bar_char_set', _fixed_rule('full_ascii')),
+    ('fontname', _rule_token), ('x', _rule_coordinate), ('bar_type', _fixed_rule('UPC39')),
+    ('bar_height', _fixed_rule('0.178')), ('y', _rule_coordinate), ('text', _rule_text),
+    ('bar_width', _fixed_rule('0.008')), ('y_size', _rule_text_size),
+    ('ver', _fixed_rule('1')), ('x_size', _rule_text_size), ('angle', _ANGLE_RULE),
+    ('bar_add_string_pos', _fixed_rule('top')), ('bar_add_string', _fixed_rule('yes')),
+    ('w_factor', _rule_scale), ('bar_background', _fixed_rule('yes')),
+    ('polarity', _POLARITY_RULE), ('type', _fixed_rule('string')),
+    ('attributes', _FLAG_RULE),
+)
+_ARC_GRAMMAR = (
+    ('attributes', _FLAG_RULE), ('xs', _rule_coordinate), ('ys', _rule_coordinate),
+    ('xe', _rule_coordinate), ('ye', _rule_coordinate), ('xc', _rule_coordinate),
+    ('yc', _rule_coordinate), ('symbol', _rule_token), ('polarity', _POLARITY_RULE),
+    ('direction', _DIRECTION_RULE),
+)
+_SURF_STRT_GRAMMAR = (('surf_type', _fixed_rule('feature')),)
+_SURF_POLY_GRAMMAR = (('x', _rule_coordinate), ('y', _rule_coordinate))
+_SURF_END_GRAMMAR = (('attributes', _FLAG_RULE), ('polarity', _POLARITY_RULE))
+
+_COMMAND_GRAMMAR = {
+    'add_pad': (_PAD_GRAMMAR,),
+    'add_line': (_LINE_GRAMMAR,),
+    'add_text': (_TEXT_GRAMMAR, _CHINESE_TEXT_GRAMMAR),
+    'add_arc': (_ARC_GRAMMAR,),
+    'add_surf_strt': (_SURF_STRT_GRAMMAR,),
+    'add_surf_poly_strt': (_SURF_POLY_GRAMMAR,),
+    'add_surf_poly_seg': (_SURF_POLY_GRAMMAR,),
+    'add_surf_poly_end': ((),),
+    'add_surf_end': (_SURF_END_GRAMMAR,),
+}
+_FEATURE_KINDS = frozenset(('circle', 'pad', 'line', 'text', 'arc', 'surface'))
+
+
+def _split_command(command):
+    if command.endswith(','):
+        raise ValueError('malformed command parameter')
+    head, _, rest = command.partition(',')
+    pairs = []
+    if rest:
+        for part in rest.split(','):
+            key, separator, value = part.partition('=')
+            if not separator or not key or not value:
+                raise ValueError('malformed command parameter')
+            pairs.append((key, value))
+    return head, pairs
+
+
+def _parse_command(command):
+    """Return (verb, ordered values) only for an exact table row."""
+    head, pairs = _split_command(command)
+    rows = _COMMAND_GRAMMAR.get(head)
+    if rows is None:
+        raise ValueError(f'unsupported command verb {head!r}')
+    keys = [key for key, _ in pairs]
+    for row in rows:
+        if keys != [key for key, _ in row]:
+            continue
+        values = {}
+        for (key, rule), (_, value) in zip(row, pairs):
+            rule(value, key)
+            values[key] = value
+        return head, values
+    raise ValueError(f'unexpected parameters or parameter order for {head}')
+
+
+def _validate_attribute_set(command):
+    head, pairs = _split_command(command)
+    if head != 'cur_atr_set':
+        raise ValueError('attribute command outside an attribute block')
+    keys = [key for key, _ in pairs]
+    if keys == ['attribute']:
+        if not isinstance(pairs[0][1], str) or not _ATTRIBUTE_NAME_RE.fullmatch(pairs[0][1]):
+            raise ValueError('attribute name must use only A-Za-z0-9_.+-')
+        return
+    if keys == ['attribute', 'text', 'option']:
+        name, text, option = (value for _, value in pairs)
+        if not isinstance(name, str) or not _ATTRIBUTE_NAME_RE.fullmatch(name):
+            raise ValueError('attribute name must use only A-Za-z0-9_.+-')
+        _rule_attribute_value(text, 'text')
+        _rule_attribute_value(option, 'option')
+        if text != option:
+            raise ValueError('attribute text and option must match')
+        return
+    raise ValueError('unexpected parameters or parameter order for cur_atr_set')
+
+
+def _validate_surface_commands(verbs):
+    if (len(verbs) < 7 or verbs[0] != 'add_surf_strt' or verbs[1] != 'add_surf_poly_strt'
+            or verbs[-2] != 'add_surf_poly_end' or verbs[-1] != 'add_surf_end'):
+        raise ValueError('invalid surface command sequence')
+    if any(verb != 'add_surf_poly_seg' for verb in verbs[2:-2]):
+        raise ValueError('invalid surface command sequence')
+
+
+def _validate_feature_commands(kind, commands):
+    """Validate one frozen feature sequence against the exact plan grammar."""
+    if kind not in _FEATURE_KINDS:
+        raise ValueError('invalid feature kind')
+    if not isinstance(commands, (list, tuple)) or not commands:
+        raise ValueError('feature has no commands')
+    if len(commands) > _MAX_FEATURE_COMMANDS:
+        raise ValueError('feature has too many commands')
+    for command in commands:
+        if (not isinstance(command, str) or not 1 <= len(command) <= _MAX_COMMAND_LENGTH
+                or command != command.strip() or any(char in command for char in '\r\n\x00')):
+            raise ValueError('invalid feature command')
+    if commands[0] == 'cur_atr_reset':
+        if commands.count('cur_atr_reset') != 2 or commands[-1] != 'cur_atr_reset':
+            raise ValueError('attribute block must be balanced by exactly two cur_atr_reset commands')
+        inner = commands[1:-1]
+        sets, geometry = [], []
+        for command in inner:
+            if command.startswith('cur_atr_'):
+                if not command.startswith('cur_atr_set,') or geometry:
+                    raise ValueError('cur_atr_set must appear only inside the attribute block prefix')
+                _validate_attribute_set(command)
+                sets.append(command)
+            else:
+                geometry.append(command)
+        if not 1 <= len(sets) <= _MAX_ATTRIBUTES:
+            raise ValueError('attribute block must contain 1 to 32 cur_atr_set commands')
+        if not geometry:
+            raise ValueError('attribute block must wrap at least one feature command')
+        expected_flag = 'yes'
+    else:
+        for command in commands:
+            if command.startswith('cur_atr_'):
+                raise ValueError('attribute command outside an attribute block')
+        geometry = list(commands)
+        expected_flag = 'no'
+    parsed = []
+    for command in geometry:
+        verb, values = _parse_command(command)
+        if 'attributes' in values and values['attributes'] != expected_flag:
+            raise ValueError('attributes flag does not match the attribute block')
+        parsed.append((verb, values))
+    verbs = [verb for verb, _ in parsed]
+    if kind in ('circle', 'pad'):
+        if verbs != ['add_pad']:
+            raise ValueError('feature command does not match its kind')
+        values = parsed[0][1]
+        copies = int(values['nx']) * int(values['ny'])
+        if copies > _MAX_PAD_COPIES:
+            raise ValueError('pad nx*ny must be at most %d copies; requested %d'
+                             % (_MAX_PAD_COPIES, copies))
+    elif kind == 'line':
+        if verbs != ['add_line']:
+            raise ValueError('feature command does not match its kind')
+    elif kind == 'text':
+        if verbs != ['add_text']:
+            raise ValueError('feature command does not match its kind')
+    elif kind == 'arc':
+        if len(verbs) not in (1, 2) or any(verb != 'add_arc' for verb in verbs):
+            raise ValueError('arc feature must contain one arc or two full-circle half arcs')
+        if len(parsed) == 2:
+            first, second = parsed[0][1], parsed[1][1]
+            if not (second['xs'] == first['xe'] and second['ys'] == first['ye']
+                    and second['xe'] == first['xs'] and second['ye'] == first['ys']
+                    and second['xc'] == first['xc'] and second['yc'] == first['yc']
+                    and second['symbol'] == first['symbol'] and second['polarity'] == first['polarity']
+                    and second['direction'] == first['direction']):
+                raise ValueError('two-arc feature must be one contiguous full circle')
+    else:
+        _validate_surface_commands(verbs)
+    if kind == 'circle':
+        values = parsed[0][1]
+        for key, expected in (('angle', '0'), ('mirror', 'no'), ('nx', '1'), ('ny', '1'),
+                              ('dx', '0'), ('dy', '0'), ('xscale', '1'), ('yscale', '1')):
+            if values.get(key) != expected:
+                raise ValueError('circle command must use the default pad layout')
+    return parsed
+
+
 def _validate_frozen_manifest(manifest):
     import re
     if not isinstance(manifest, dict):
@@ -87,20 +400,12 @@ def _validate_frozen_manifest(manifest):
         raise ValueError('invalid manifest setup command')
     total = 0
     for item in features:
-        if not isinstance(item, dict) or not isinstance(item.get('kind'), str) or item['kind'] not in {'circle', 'pad', 'line', 'surface', 'text', 'arc'}:
+        if not isinstance(item, dict) or not isinstance(item.get('kind'), str) or item['kind'] not in _FEATURE_KINDS:
             raise ValueError('invalid manifest feature')
         commands = item.get('commands')
-        if not isinstance(commands, list) or any(not isinstance(command, str) or len(command) > 4096 or any(char in command for char in '\r\n\x00') for command in commands):
+        if not isinstance(commands, list):
             raise ValueError('invalid manifest feature commands')
-        expected_prefixes = {'circle': ('add_pad,',), 'pad': ('add_pad,',), 'line': ('add_line,',),
-                             'text': ('add_text,',), 'arc': ('add_arc,',),
-                             'surface': ('add_surf_strt,', 'add_surf_poly_strt,', 'add_surf_poly_seg,', 'add_surf_poly_end', 'add_surf_end,')}
-        if not commands or any(not command.startswith(expected_prefixes[item['kind']]) for command in commands):
-            raise ValueError('manifest feature command does not match its kind')
-        if item['kind'] == 'arc' and any(not re.fullmatch(r'add_arc,attributes=no,xs=[^,\r\n]+,ys=[^,\r\n]+,xe=[^,\r\n]+,ye=[^,\r\n]+,xc=[^,\r\n]+,yc=[^,\r\n]+,symbol=[A-Za-z0-9_.+-]+,polarity=(?:positive|negative),direction=(?:cw|ccw)', command) for command in commands):
-            raise ValueError('invalid manifest arc command')
-        if item['kind'] == 'surface' and (not commands[0].startswith('add_surf_strt,') or not commands[-1].startswith('add_surf_end') or any(command.startswith('add_surf_strt,') for command in commands[1:]) or any(command.startswith('add_surf_end') for command in commands[:-1])):
-            raise ValueError('manifest surface command sequence is malformed')
+        _validate_feature_commands(item['kind'], commands)
         total += len(commands)
     if total > 10000:
         raise ValueError('manifest exceeds command limit')
@@ -179,34 +484,11 @@ def _execute_frozen(root, job, step, layers, plans, verify_group, reviewed_setup
         raise ValueError('frozen layer names must be valid and unique')
     if not isinstance(plans, tuple) or not 1 <= len(plans) <= 100:
         raise ValueError('frozen plans must contain 1 to 100 features')
-    prefixes = {'circle': ('add_pad,',), 'pad': ('add_pad,',), 'line': ('add_line,',), 'text': ('add_text,',),
-                'arc': ('add_arc,',), 'surface': ('add_surf_strt,', 'add_surf_poly_strt,', 'add_surf_poly_seg,', 'add_surf_poly_end', 'add_surf_end,')}
     command_total = 0
     for kind, commands in plans:
-        if kind not in prefixes or not isinstance(commands, tuple) or not commands:
+        if not isinstance(kind, str) or kind not in _FEATURE_KINDS or not isinstance(commands, tuple) or not commands:
             raise ValueError('invalid frozen feature plan')
-        if any(not isinstance(text, str) or len(text) > 4096 or any(char in text for char in '\r\n\x00') for text in commands):
-            raise ValueError('invalid frozen feature command')
-        if any(not text.startswith(prefixes[kind]) for text in commands):
-            raise ValueError('frozen feature command does not match kind')
-        for text in commands:
-            if kind in ('circle', 'pad'):
-                valid_command = bool(re.fullmatch(r'add_pad,attributes=no,x=[^,\r\n]+,y=[^,\r\n]+,symbol=[A-Za-z0-9_.+-]+,polarity=(?:positive|negative),angle=0,mirror=no,nx=1,ny=1,dx=0,dy=0,xscale=1,yscale=1', text))
-            elif kind == 'line':
-                valid_command = bool(re.fullmatch(r'add_line,attributes=no,xs=[^,\r\n]+,ys=[^,\r\n]+,xe=[^,\r\n]+,ye=[^,\r\n]+,symbol=[A-Za-z0-9_.+-]+,polarity=(?:positive|negative)', text))
-            elif kind == 'text':
-                valid_command = bool(re.fullmatch(r'add_text,attributes=no,type=string,x=[^,\r\n]+,y=[^,\r\n]+,text=[A-Za-z0-9_.+-]+,x_size=[^,\r\n]+,y_size=[^,\r\n]+,w_factor=[^,\r\n]+,polarity=(?:positive|negative),angle=0,mirror=no,fontname=[A-Za-z0-9_.+-]+,ver=1', text))
-            elif kind == 'arc':
-                valid_command = bool(re.fullmatch(r'add_arc,attributes=no,xs=[^,\r\n]+,ys=[^,\r\n]+,xe=[^,\r\n]+,ye=[^,\r\n]+,xc=[^,\r\n]+,yc=[^,\r\n]+,symbol=[A-Za-z0-9_.+-]+,polarity=(?:positive|negative),direction=(?:cw|ccw)', text))
-            else:
-                valid_command = (text == 'add_surf_strt,surf_type=feature' or
-                                 bool(re.fullmatch(r'add_surf_poly_(?:strt|seg),x=[^,\r\n]+,y=[^,\r\n]+', text)) or
-                                 text == 'add_surf_poly_end' or
-                                 bool(re.fullmatch(r'add_surf_end,attributes=no,polarity=(?:positive|negative)', text)))
-            if not valid_command:
-                raise ValueError('frozen feature command has invalid syntax')
-        if kind == 'surface' and (not commands[0].startswith('add_surf_strt,') or not commands[-1].startswith('add_surf_end,') or not any(text.startswith('add_surf_poly_strt,') for text in commands) or not any(text.startswith('add_surf_poly_end') for text in commands) or any(text.startswith('add_surf_strt,') for text in commands[1:]) or any(text.startswith('add_surf_end,') for text in commands[:-1])):
-            raise ValueError('invalid frozen surface sequence')
+        _validate_feature_commands(kind, commands)
         command_total += len(commands)
     if command_total > 10000:
         raise ValueError('frozen plan exceeds command limit')
