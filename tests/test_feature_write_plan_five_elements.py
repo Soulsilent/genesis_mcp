@@ -1,13 +1,17 @@
 """Offline tests for the five-element feature-plan extensions.
 
 Covers attributes, pad layout/rotation parameters, text angle/mirror and text
-variants, full-circle arcs as two half-arcs, and backward compatibility with
-the previously valid command strings.
+variants, full-circle arcs as two half-arcs, the arc angle form
+(``center``/``radius_mm``/``start_angle``/``end_angle``), did-you-mean hints
+for unsupported field names, and backward compatibility with the previously
+valid command strings.
 
 Plain unittest; no Genesis connection and no command execution.
 """
+import math
 import unittest
 
+from feature_write_execute import _validate_feature_commands
 from feature_write_plan import plan_feature
 
 
@@ -368,6 +372,225 @@ class TextVariantTests(unittest.TestCase):
     def test_invalid_text_type_rejected(self):
         with self.assertRaisesRegex(ValueError, 'text_type must be string, chinese or canned'):
             plan_feature(dict(TEXT, text_type='barcode'))
+
+
+class ArcAngleFormTests(unittest.TestCase):
+    """The alternative center/radius/angle arc form converts to endpoints."""
+
+    def _arc(self, **overrides):
+        feature = {'kind': 'arc', 'center': [0, 0], 'radius_mm': 1,
+                   'start_angle': 0, 'end_angle': 90, 'symbol': 'r100'}
+        feature.update(overrides)
+        return feature
+
+    def _endpoint_arc(self, start, end, center, **overrides):
+        feature = {'kind': 'arc', 'start': list(start), 'end': list(end),
+                   'center': list(center), 'symbol': 'r100', 'direction': 'ccw'}
+        feature.update(overrides)
+        return feature
+
+    def test_angle_form_matches_endpoint_form_byte_for_byte(self):
+        self.assertEqual(plan_feature(self._arc()), [ARC_COMMAND])
+        self.assertEqual(plan_feature(self._arc()), plan_feature(ARC))
+
+    def test_angle_form_uses_default_ccw_and_honours_direction(self):
+        self.assertEqual(plan_feature(self._arc())[0], plan_feature(dict(ARC, direction='ccw'))[0])
+        command = plan_feature(self._arc(direction='cw'))[0]
+        self.assertIn('direction=cw', command)
+        self.assertNotIn('direction=ccw', command)
+
+    def test_angle_form_partial_sweep_endpoints_for_axis_angles(self):
+        cases = [
+            (0, 90, ('1', '0'), ('0', '1')),
+            (90, 180, ('0', '1'), ('-1', '0')),
+            (180, 270, ('-1', '0'), ('0', '-1')),
+            (270, 360, ('0', '-1'), ('1', '0')),
+        ]
+        for start_angle, end_angle, start, end in cases:
+            with self.subTest(start_angle=start_angle, end_angle=end_angle):
+                commands = plan_feature(self._arc(start_angle=start_angle, end_angle=end_angle))
+                self.assertEqual(len(commands), 1)
+                _, values = _fields(commands[0])
+                self.assertEqual((values['xs'], values['ys']), start)
+                self.assertEqual((values['xe'], values['ye']), end)
+                self.assertEqual((values['xc'], values['yc']), ('0', '0'))
+                self.assertEqual(values['symbol'], 'r100')
+                self.assertEqual(values['polarity'], 'positive')
+                self.assertEqual(values['attributes'], 'no')
+
+    def test_angle_form_off_origin_and_non_quadrant_matches_endpoint_form(self):
+        angle_form = self._arc(center=[2, 3], radius_mm=0.5,
+                               start_angle=90, end_angle=180)
+        endpoint_form = self._endpoint_arc([2, 3.5], [1.5, 3], [2, 3])
+        self.assertEqual(plan_feature(angle_form), plan_feature(endpoint_form))
+        for angle, start, end in ((45, (1, 0), (math.cos(math.radians(45)),
+                                                math.sin(math.radians(45)))),
+                                  (30, (1, 0), (math.cos(math.radians(30)),
+                                                math.sin(math.radians(30))))):
+            with self.subTest(angle=angle):
+                third = self._arc(center=[0, 0], radius_mm=1,
+                                  start_angle=0, end_angle=angle)
+                third_endpoint = self._endpoint_arc(start, end, [0, 0])
+                self.assertEqual(plan_feature(third), plan_feature(third_endpoint))
+
+    def test_angle_form_attributes_wrap_the_single_arc(self):
+        commands = plan_feature(self._arc(attributes=['.smd']))
+        self.assertEqual(len(commands), 4)
+        self.assertEqual(commands[0], 'cur_atr_reset')
+        self.assertEqual(commands[1], 'cur_atr_set,attribute=.smd')
+        self.assertEqual(commands[-1], 'cur_atr_reset')
+        self.assertRegex(commands[2], r'add_arc,attributes=yes,')
+
+    def test_angle_form_zero_and_multiple_of_360_is_a_full_circle(self):
+        endpoint_full = self._endpoint_arc([1, 0], [1, 0], [0, 0])
+        expected = plan_feature(endpoint_full)
+        self.assertEqual(len(expected), 2)
+        for end_angle in (360, 720, 3600):
+            with self.subTest(end_angle=end_angle):
+                commands = plan_feature(self._arc(end_angle=end_angle))
+                self.assertEqual(commands, expected)
+        # A start angle other than zero keeps the full circle at that point.
+        commands = plan_feature(self._arc(start_angle=90, end_angle=450))
+        endpoint = plan_feature(self._endpoint_arc([0, 1], [0, 1], [0, 0]))
+        self.assertEqual(commands, endpoint)
+        self.assertEqual(len(commands), 2)
+
+    def test_angle_form_full_circle_is_contiguous_and_round_trips(self):
+        commands = plan_feature(self._arc(end_angle=360))
+        self.assertEqual(len(commands), 2)
+        _, first = _fields(commands[0])
+        _, second = _fields(commands[1])
+        self.assertEqual((first['xe'], first['ye']), (second['xs'], second['ys']))
+        self.assertEqual((second['xe'], second['ye']), (first['xs'], first['ys']))
+        self._round_trip(commands)
+        self._round_trip(plan_feature(self._arc(end_angle=360, attributes=['.smd'])))
+
+    def test_angle_form_single_arc_round_trips_through_executor(self):
+        for feature in (self._arc(end_angle=90), self._arc(end_angle=45),
+                        self._arc(center=[2, 3], radius_mm=0.5,
+                                  start_angle=90, end_angle=180, direction='cw')):
+            with self.subTest(feature=feature):
+                self._round_trip(plan_feature(feature))
+
+    def test_angle_form_normalises_sweeps_above_360_degrees(self):
+        quarter = plan_feature(self._arc(end_angle=90))
+        self.assertEqual(plan_feature(self._arc(end_angle=450)), quarter)
+        self.assertEqual(plan_feature(self._arc(end_angle=810)), quarter)
+        one_arc = plan_feature(self._arc(end_angle=-90))
+        self.assertEqual(len(one_arc), 1)
+        _, values = _fields(one_arc[0])
+        self.assertEqual((values['xe'], values['ye']), ('0', '-1'))
+
+    def test_angle_form_radii_and_angles_at_the_bounds(self):
+        for radius in (1e-6, 2540):
+            with self.subTest(radius=radius):
+                commands = plan_feature(self._arc(radius_mm=radius, end_angle=90))
+                self._round_trip(commands)
+        self.assertEqual(plan_feature(self._arc(start_angle=-3600, end_angle=-3510)),
+                          plan_feature(self._arc(start_angle=0, end_angle=90)))
+
+    def test_angle_form_validation_errors(self):
+        cases = [
+            (self._arc(radius_mm=0), r'radius_mm must be between 1e-6 and 2540'),
+            (self._arc(radius_mm=-1), r'radius_mm must be between 1e-6 and 2540'),
+            (self._arc(radius_mm=2540.001), r'radius_mm must be between 1e-6 and 2540'),
+            (self._arc(radius_mm=float('nan')), r'radius_mm must be a finite number'),
+            (self._arc(radius_mm=True), r'radius_mm must be a finite number'),
+            (self._arc(start_angle=float('inf')), r'start_angle must be a finite number'),
+            (self._arc(start_angle=3600.001), r'start_angle must be within \+/-3600'),
+            (self._arc(end_angle=-3600.001), r'end_angle must be within \+/-3600'),
+            (self._arc(direction='cw2'), r'direction must be cw or ccw'),
+            ({'kind': 'arc', 'radius_mm': 1, 'start_angle': 0, 'end_angle': 90,
+              'symbol': 'r1'}, 'center'),
+            ({'kind': 'arc', 'center': [0, 0], 'start_angle': 0, 'end_angle': 90,
+              'symbol': 'r1'}, r'missing radius_mm'),
+            (self._arc(end_angle=None), r'end_angle must be a finite number'),
+        ]
+        for feature, expected in cases:
+            with self.subTest(feature=feature), self.assertRaisesRegex(ValueError, expected):
+                plan_feature(feature)
+
+    def test_angle_form_rejects_mixed_or_partial_forms(self):
+        cases = [
+            self._arc(start=[1, 0]),
+            self._arc(end=[0, 1]),
+            {'kind': 'arc', 'center': [0, 0], 'radius_mm': 1, 'start_angle': 0,
+             'end_angle': 90, 'start': [1, 0], 'end': [0, 1], 'symbol': 'r1',
+             'direction': 'ccw'},
+        ]
+        for feature in cases:
+            with self.subTest(feature=feature), \
+                    self.assertRaisesRegex(ValueError, 'either start/end or radius_mm'):
+                plan_feature(feature)
+        missing = {'kind': 'arc', 'center': [0, 0], 'radius_mm': 1,
+                   'start_angle': 0, 'symbol': 'r1'}
+        with self.assertRaisesRegex(ValueError, 'missing end_angle'):
+            plan_feature(missing)
+        # Endpoint form still requires both endpoints and a direction.
+        with self.assertRaisesRegex(ValueError, 'end must contain exactly two coordinates'):
+            plan_feature({'kind': 'arc', 'start': [1, 0], 'center': [0, 0],
+                          'symbol': 'r1', 'direction': 'ccw'})
+        endpoint_without_direction = {key: value for key, value in ARC.items()
+                                      if key != 'direction'}
+        with self.assertRaisesRegex(ValueError, 'direction must be cw or ccw'):
+            plan_feature(endpoint_without_direction)
+
+    def _round_trip(self, commands):
+        self.assertTrue(_validate_feature_commands('arc', commands))
+
+
+class UnsupportedFieldHintTests(unittest.TestCase):
+    """Unknown field names get an actionable alias hint where one exists."""
+
+    def _message(self, feature):
+        with self.assertRaises(ValueError) as caught:
+            plan_feature(feature)
+        return str(caught.exception)
+
+    def test_line_from_and_to_hint(self):
+        feature = {'kind': 'line', 'from': [0, 0], 'to': [1, 1], 'symbol': 'r100'}
+        self.assertEqual(self._message(feature),
+                         "unsupported fields for line: ['from', 'to'] "
+                         "(did you mean 'start'/'end'?)")
+
+    def test_single_alias_hint(self):
+        self.assertEqual(self._message({'kind': 'line', 'from': [0, 0], 'end': [1, 1],
+                                        'symbol': 'r100'}),
+                         "unsupported fields for line: ['from'] (did you mean 'start'?)")
+
+    def test_arc_center_and_radius_aliases_hint(self):
+        feature = {'kind': 'arc', 'center_x': 0, 'center_y': 0, 'radius_mm': 1,
+                   'start_angle': 0, 'end_angle': 90, 'symbol': 'r1'}
+        self.assertEqual(self._message(feature),
+                         "unsupported fields for arc: ['center_x', 'center_y'] "
+                         "(did you mean 'center'?)")
+
+    def test_pad_position_and_text_aliases_hint(self):
+        self.assertEqual(self._message({'kind': 'pad', 'position': [0, 0], 'symbol': 'r1',
+                                        'x': 1, 'y': 2}),
+                         "unsupported fields for pad: ['x', 'y'] (did you mean 'position'?)")
+        self.assertEqual(self._message({'kind': 'text', 'position': [0, 0], 'text': 'T',
+                                        'font': 'standard', 'width_mm': 1, 'height_mm': 1,
+                                        'font_name': 'standard'}),
+                         "unsupported fields for text: ['font_name'] (did you mean 'font'?)")
+        self.assertEqual(self._message({'kind': 'surface', 'polygon': [[0, 0], [1, 0], [0, 1]]}),
+                         "unsupported fields for surface: ['polygon'] "
+                         "(did you mean 'vertices'?)")
+
+    def test_aliases_are_hints_only(self):
+        # The hint never silently accepts the alias, and it must not name a
+        # target that this kind does not support.
+        self.assertEqual(self._message({'kind': 'line', 'start': [0, 0], 'end': [1, 1],
+                                        'symbol': 'r1', 'x': 1}),
+                         "unsupported fields for line: ['x']")
+        self.assertEqual(self._message(dict(LINE, angle=90, reflect='x')),
+                         "unsupported fields for line: ['angle', 'reflect']")
+
+    def test_unknown_fields_without_aliases_keep_the_plain_message(self):
+        self.assertEqual(self._message(dict(LINE, bogus=1)),
+                         "unsupported fields for line: ['bogus']")
+        self.assertEqual(self._message(dict(CIRCLE, angle=90)),
+                         "unsupported fields for circle: ['angle']")
 
 
 class RegressionTableTests(unittest.TestCase):

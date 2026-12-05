@@ -18,6 +18,13 @@ Limitations:
   (rounded to the nearest micrometre), because COM ``add_pad`` dx/dy are
   micrometres: live ``dx=1000`` shifted by 1 mm while ``dx=0.5`` shifted by
   0.0005 mm.
+- An arc accepts either endpoint geometry (``start``/``end``/``center``) or an
+  angle form (``center``/``radius_mm``/``start_angle``/``end_angle`` in degrees,
+  counter-clockwise from +X; ``direction`` defaults to ``ccw`` only in the
+  angle form).  The angle form is converted to endpoints: floating-point noise
+  near the centre is snapped, then the usual 12-significant-digit formatting
+  applies.  A zero net sweep (including any multiple of 360 degrees) is the
+  full-circle case below.
 - A full-circle arc is emitted as two ``add_arc`` half-arcs (two Genesis
   features), not as a single feature.
 - ``text_type=chinese`` reproduces ``GenesisClasses.add_chinese_text``,
@@ -168,6 +175,44 @@ def _point(point, name):
     return x, y
 
 
+def _arc_radius(value):
+    number = _number(value, 'radius_mm')
+    radius = float(number)
+    if not 1e-6 <= radius <= 2540:
+        raise ValueError('radius_mm must be between 1e-6 and 2540 mm')
+    return radius
+
+
+def _arc_angle(value, name):
+    number = _number(value, name)
+    angle = float(number)
+    if not -3600 <= angle <= 3600:
+        raise ValueError(f'{name} must be within +/-3600 degrees')
+    return angle
+
+
+def _arc_coordinate(center, offset, radius):
+    """Add a computed offset to the centre, snapping only floating-point noise.
+
+    ``cos(90 deg)`` is ``6.1e-17`` rather than zero; without the snap a quarter
+    arc would emit ``xe=6.12323399574e-17`` instead of ``xe=0``.  The threshold
+    is relative to the radius so the snap also works for very small or very
+    large arcs.  No decimal rounding is applied: the usual ``_number``
+    formatting (12 significant digits) is what keeps an angle-form command
+    byte-identical to the equivalent endpoint-form command.
+    """
+    scale = max(float(radius), 1e-12)
+    if abs(offset) < scale * 1e-12:
+        offset = 0.0
+    return float(center) + offset
+
+
+def _arc_endpoint(center_x, center_y, radius, angle):
+    radians = math.radians(angle)
+    return (_arc_coordinate(center_x, radius * math.cos(radians), radius),
+            _arc_coordinate(center_y, radius * math.sin(radians), radius))
+
+
 def _segments_intersect(a, b, c, d):
     if (max(a[0], b[0]) < min(c[0], d[0]) or max(c[0], d[0]) < min(a[0], b[0])
             or max(a[1], b[1]) < min(c[1], d[1]) or max(c[1], d[1]) < min(a[1], b[1])):
@@ -182,25 +227,67 @@ def _segments_intersect(a, b, c, d):
     return ((v1 > 0) != (v2 > 0)) and ((v3 > 0) != (v4 > 0))
 
 
+#: Accepted feature fields per kind.  Anything else is rejected before planning.
+_FEATURE_FIELDS = {
+    'circle': {'kind', 'position', 'diameter_mm', 'polarity', 'attributes'},
+    'pad': {'kind', 'position', 'symbol', 'polarity', 'attributes',
+            'angle', 'mirror', 'n_x', 'n_y', 'd_x', 'd_y', 'x_scale', 'y_scale'},
+    'line': {'kind', 'start', 'end', 'symbol', 'polarity', 'attributes'},
+    'arc': {'kind', 'start', 'end', 'center', 'symbol', 'direction', 'polarity', 'attributes',
+            'radius_mm', 'start_angle', 'end_angle'},
+    'text': {'kind', 'position', 'text', 'font', 'width_mm', 'height_mm', 'width_factor', 'polarity',
+             'attributes', 'text_type', 'angle', 'mirror'},
+    'surface': {'kind', 'vertices', 'polarity', 'attributes'},
+}
+
+#: Common wrong field names -> the public field that carries the value.  These
+#: are hints only: an alias is never accepted in place of the real field.
+_FIELD_ALIASES = {
+    'from': 'start',
+    'to': 'end',
+    'x': 'position',
+    'y': 'position',
+    'points': 'vertices',
+    'polygon': 'vertices',
+    'center_x': 'center',
+    'center_y': 'center',
+    'cx': 'center',
+    'cy': 'center',
+    'radius': 'radius_mm',
+    'text_string': 'text',
+    'content': 'text',
+    'font_name': 'font',
+    'rotate': 'angle',
+    'angle_deg': 'angle',
+    'mirror_x': 'mirror',
+    'mirror_y': 'mirror',
+    'diameter': 'diameter_mm',
+}
+
+
+def _alias_hint(allowed, unknown):
+    """Return a did-you-mean suffix, or '' when no alias applies to this kind."""
+    targets = []
+    for name in sorted(map(str, unknown)):
+        target = _FIELD_ALIASES.get(name)
+        if target in allowed and target not in targets:
+            targets.append(target)
+    if not targets:
+        return ''
+    return ' (did you mean ' + '/'.join(f"'{target}'" for target in targets) + '?)'
+
+
 def plan_feature(feature):
     if not isinstance(feature, dict):
         raise ValueError('feature must be an object')
     kind = feature.get('kind')
-    fields = {
-        'circle': {'kind', 'position', 'diameter_mm', 'polarity', 'attributes'},
-        'pad': {'kind', 'position', 'symbol', 'polarity', 'attributes',
-                'angle', 'mirror', 'n_x', 'n_y', 'd_x', 'd_y', 'x_scale', 'y_scale'},
-        'line': {'kind', 'start', 'end', 'symbol', 'polarity', 'attributes'},
-        'arc': {'kind', 'start', 'end', 'center', 'symbol', 'direction', 'polarity', 'attributes'},
-        'text': {'kind', 'position', 'text', 'font', 'width_mm', 'height_mm', 'width_factor', 'polarity',
-                 'attributes', 'text_type', 'angle', 'mirror'},
-        'surface': {'kind', 'vertices', 'polarity', 'attributes'},
-    }
-    if not isinstance(kind, str) or kind not in fields:
+    if not isinstance(kind, str) or kind not in _FEATURE_FIELDS:
         raise ValueError('kind must be circle, line, pad, text, surface or arc')
-    unknown = set(feature) - fields[kind]
+    allowed = _FEATURE_FIELDS[kind]
+    unknown = set(feature) - allowed
     if unknown:
-        raise ValueError(f'unsupported fields for {kind}: {sorted(map(str, unknown))}')
+        raise ValueError(f'unsupported fields for {kind}: {sorted(map(str, unknown))}'
+                         + _alias_hint(allowed, unknown))
     polarity = feature.get('polarity', 'positive')
     if polarity not in ('positive', 'negative'):
         raise ValueError('polarity must be positive or negative')
@@ -298,15 +385,38 @@ def plan_feature(feature):
         commands.extend(f'add_surf_poly_seg,x={x},y={y}' for x, y in vertices[1:] + vertices[:1])
         return pre + commands + ['add_surf_poly_end', f'add_surf_end,attributes={flag},polarity={polarity}'] + post
     if kind == 'arc':
-        xs, ys = _point(feature.get('start'), 'start')
-        xe, ye = _point(feature.get('end'), 'end')
+        angle_fields = {'radius_mm', 'start_angle', 'end_angle'} & set(feature)
+        endpoint_fields = {'start', 'end'} & set(feature)
+        if angle_fields and endpoint_fields:
+            raise ValueError('arc must use either start/end or radius_mm/start_angle/end_angle, not both')
+        full_circle = False
+        if angle_fields:
+            missing = [name for name in ('radius_mm', 'start_angle', 'end_angle') if name not in feature]
+            if missing:
+                raise ValueError('arc angle form requires radius_mm, start_angle and end_angle; '
+                                 'missing ' + ', '.join(missing))
+            center = _point(feature.get('center'), 'center')
+            radius = _arc_radius(feature.get('radius_mm'))
+            start_angle = _arc_angle(feature.get('start_angle'), 'start_angle')
+            end_angle = _arc_angle(feature.get('end_angle'), 'end_angle')
+            start_value = _arc_endpoint(float(center[0]), float(center[1]), radius, start_angle)
+            sweep = (end_angle - start_angle) % 360
+            full_circle = math.isclose(sweep, 0.0, abs_tol=1e-9) or math.isclose(sweep, 360.0, abs_tol=1e-9)
+            end_value = start_value if full_circle else _arc_endpoint(
+                float(center[0]), float(center[1]), radius, end_angle)
+            direction = feature.get('direction', 'ccw')
+        else:
+            start_value = feature.get('start')
+            end_value = feature.get('end')
+            direction = feature.get('direction')
+        xs, ys = _point(start_value, 'start')
+        xe, ye = _point(end_value, 'end')
         xc, yc = _point(feature.get('center'), 'center')
-        direction = feature.get('direction')
         if direction not in ('cw', 'ccw'):
             raise ValueError('direction must be cw or ccw')
         symbol = _token(feature.get('symbol'), 'symbol')
         pre, post, flag = _attribute_commands(feature)
-        if (xs, ys) == (xe, ye):
+        if (xs, ys) == (xe, ye) or full_circle:
             radius = math.hypot(float(xs) - float(xc), float(ys) - float(yc))
             if not math.isfinite(radius) or radius < 1e-6:
                 raise ValueError('arc radius must be at least 1e-6 mm for a full circle')

@@ -318,6 +318,20 @@ def discover_genesis_installations() -> list[dict[str, str]]:
     return genesis_setup.discover_installations()
 
 
+def _persist_pid(pid: int) -> dict[str, Any]:
+    """Persist a verified PID for the write gate without blocking the session.
+
+    ``write_bound_feature_plan`` binds the reviewed PID to the configured one;
+    a locked or redirected profile must not turn a successful connection into
+    an error, so a failure is reported in the tool result instead of raised.
+    """
+    try:
+        genesis_setup.save_pid(pid)
+    except Exception as exc:
+        return {'pid_saved': False, 'pid_save_error': str(exc)}
+    return {'pid_saved': True}
+
+
 @mcp.tool()
 def configure_genesis(installation_path: str, version: str, pid: int | None = None) -> dict[str, Any]:
     """保存 Genesis 路径/版本；提供 PID 时跳过慢速内存扫描并直接验证候选进程。"""
@@ -332,6 +346,7 @@ def configure_genesis(installation_path: str, version: str, pid: int | None = No
         config_path = genesis_setup.save_config(installation_path, version)
         config = {"installation_path": str(Path(installation_path).expanduser().resolve()), "version": version}
         genesis_setup.apply_config(config)
+        pid_persistence = _persist_pid(pid) if pid is not None else {}
         discovery_warning = None
         discovery_source = None
         if pid is not None:
@@ -366,6 +381,7 @@ def configure_genesis(installation_path: str, version: str, pid: int | None = No
             result['discovery_source'] = discovery_source
         if discovery_warning:
             result['discovery_warning'] = discovery_warning
+        result.update(pid_persistence)
         return result
 
 
@@ -473,7 +489,7 @@ def discover_genesis_instances() -> dict[str, Any]:
             if len(candidates) == 1 and current_pid == pid:
                 return {'status': 'already_connected', 'connected': True,
                         'transport': 'gateway', 'pid': pid, 'instance': candidates[0],
-                        'discovery_source': 'desktop window list'}
+                        'discovery_source': 'desktop window list', **_persist_pid(pid)}
             if len(candidates) == 1:
                 message = (f'从窗口识别到 Genesis PID {pid}；请调用 select_genesis_instance(pid={pid}) 连接。')
             else:
@@ -541,7 +557,8 @@ def discover_genesis_instances() -> dict[str, Any]:
                          and bool(getattr(_root, 'gateway_open', False)))
             if connected:
                 return {'status': 'already_connected', 'connected': True,
-                        'transport': 'gateway', 'pid': pid, 'instance': instance}
+                        'transport': 'gateway', 'pid': pid, 'instance': instance,
+                        **_persist_pid(pid)}
             if current_pid != pid:
                 return {'status': 'selection_required', 'connected': False,
                         'candidates': instances,
@@ -671,6 +688,7 @@ def select_genesis_instance(pid: int, transport: str = "gateway", target_job: st
                       "temporary": True, "config_source": config_source,
                       "gateway_preserved": channel_state.get('gateway_lost') is not True}
             result.update(channel_state)
+            result.update(_persist_pid(pid))
             return result
         if _root is not None:
             disconnect_genesis()
@@ -681,9 +699,9 @@ def select_genesis_instance(pid: int, transport: str = "gateway", target_job: st
         root = Root(mode)
         try:
             root.set_pid(pid)
-            # PID attachment is the connection acceptance boundary. Persisting
-            # the PID is intentionally not part of connection startup: a
-            # locked/slow profile config must never block Gateway commands.
+            # PID attachment is the connection acceptance boundary. The PID is
+            # persisted only after that boundary, so a locked/slow profile
+            # config cannot block Gateway commands.
         except Exception as exc:
             try:
                 root._CLEANUP_CLASS()
@@ -706,7 +724,7 @@ def select_genesis_instance(pid: int, transport: str = "gateway", target_job: st
             root.target_job = target_job
         except Exception:
             pass
-        return {
+        result = {
             "status": "connected",
             "transport": transport,
             "instance": selected,
@@ -714,6 +732,8 @@ def select_genesis_instance(pid: int, transport: str = "gateway", target_job: st
             "target_job_opened": False,
             "config_source": config_source,
         }
+        result.update(_persist_pid(pid))
+        return result
 
 
 
@@ -1949,7 +1969,10 @@ def write_bound_feature_plan(pid: int, job_name: str, step_name: str, layer_name
     with _genesis_lock:
         config = genesis_setup.apply_config()
         if str(config.get('pid', '')) != str(pid):
-            raise RuntimeError('write PID does not match the selected Genesis session')
+            raise RuntimeError(
+                'write PID does not match the selected Genesis session; run '
+                f'configure_genesis(installation_path, version, pid={pid}) or '
+                f'select_genesis_instance({pid}) first')
         root = _get_root()
         job = _get_job(root, job_name)
         if step_name not in job.steps:
