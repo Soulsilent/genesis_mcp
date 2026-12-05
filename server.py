@@ -17,8 +17,10 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
+import batch_tools
 import genesis_info_catalog as gen_info
 import genesis_setup
+from feature_write_plan import CANONICAL_UNIT
 from script_workspace import ScriptWorkspace
 
 from mcp.server.fastmcp import FastMCP
@@ -173,9 +175,78 @@ def read_genesis_script(relative_path: str) -> dict[str, Any]:
     return _script_workspace.read(relative_path)
 
 
+#: Shared by the script tools; a Gateway timeout is a transport fact, not an outcome.
+_SCRIPT_TIMEOUT_NOTE = (
+    'A Gateway reply timeout is not proof that the script failed or never ran: '
+    'script_run keeps the script running inside get.exe after the Gateway call stops waiting. '
+    'Confirm the effects with INFO/FEATURES read-back before repeating anything.')
+
+
+def _resolve_genesis_python(python_executable: str = '') -> str:
+    """Resolve the interpreter that ``script_run,name=`` must point at.
+
+    ``python_executable`` wins; then the optional ``genesis_python`` entry of
+    the saved configuration; then the live-verified default
+    ``C:/Python/Python38/python.exe``.  Genesis runs this program and passes the
+    draft script as ``params=`` (the reverse order never executes the script).
+    """
+    if not isinstance(python_executable, str):
+        raise ValueError('python_executable must be a string')
+    if python_executable.strip():
+        return batch_tools.validate_python_executable(python_executable)
+    try:
+        configured = genesis_setup.load_config().get('genesis_python')
+    except Exception:
+        configured = None
+    if isinstance(configured, str) and configured.strip():
+        return batch_tools.validate_python_executable(configured)
+    return batch_tools.DEFAULT_PYTHON
+
+
+def _trigger_gateway_script(command: str) -> dict[str, Any]:
+    """Send one ``script_run`` line through the established Gateway session."""
+    with _genesis_lock:
+        root = _get_root()
+        mode = getattr(getattr(root, 'mode', None), 'name', '').lower()
+        if mode != 'gateway' or getattr(root, 'gateway_open', True) is False:
+            raise GatewayTransportError('scripts require an active Gateway connection')
+        return _execute_genesis_command(root, 'COM', command)
+
+
+def _read_feature_histogram(job_name: str, step_name: str, layer_name: str) -> dict[str, Any]:
+    """Read one layer's FEAT_HIST counts through INFO, never through a second script."""
+    args = batch_tools.feature_hist_args(job_name, step_name, layer_name)
+    with _genesis_lock:
+        _info_root, lines, transport = _info_with_transport_fallback(args, 'mm')
+    if (not isinstance(lines, list) or len(lines) > 100000
+            or any(not isinstance(line, str) for line in lines)):
+        raise RuntimeError('Genesis INFO response is malformed or exceeds safety limits')
+    data, warnings = _parse_info_lines(lines)
+    return batch_tools.histogram_from_info(data, warnings, transport=transport)
+
+
 @mcp.tool()
-def run_genesis_script(relative_path: str, manual_confirmation: bool = False, params: str = '', expected_sha256: str | None = None, readback_info_args: str = '', readback_job_name: str | None = None, readback_step_name: str | None = None, readback_layer_names: list[str] | None = None, readback_unit: str = 'mm') -> dict[str, Any]:
-    """Execute a workspace script through Gateway after explicit user confirmation."""
+def run_genesis_script(relative_path: str, manual_confirmation: bool = False, params: str = '', expected_sha256: str | None = None, readback_info_args: str = '', readback_job_name: str | None = None, readback_step_name: str | None = None, readback_layer_names: list[str] | None = None, readback_unit: str = 'mm', python_executable: str = '', timeout_s: int = 30) -> dict[str, Any]:
+    """Execute a workspace draft script inside get.exe through Gateway ``script_run``.
+
+    Live Genesis 10.05 facts this tool is built on:
+    - ``script_run`` runs a PROGRAM: ``name=<python executable>`` is the
+      interpreter and ``params=<absolute script path>`` is the script (with
+      ``dirmode=global``).  ``name=<script>`` silently does not execute it.
+      ``python_executable`` defaults to the saved configuration's
+      ``genesis_python``, else ``C:/Python/Python38/python.exe``.
+    - The script executes inside get.exe, where COM coordinates are
+      MILLIMETRES (the Gateway channel reads its arguments as inches).
+    - Any invalid COM raises inside the script and can turn the whole run into
+      8007 ``Field does not exist``; per-command error handling is the script
+      author's job.
+    - ``script_run`` returns 10004 ``Script exited`` for both a clean exit and a
+      script exception, so that status is marked ``success: null`` +
+      ``outcome: script_exited`` and requires read-back.
+    - ``timeout_s`` is the declared wait budget recorded in the report.  The
+      synchronous Gateway read cannot be interrupted, so a Gateway timeout is
+      not necessarily a failure: the script may still be running.
+    """
     if not manual_confirmation:
         raise ValueError('Explicit manual_confirmation=true is required to execute a script')
     path = _script_workspace.resolve(relative_path)
@@ -196,6 +267,9 @@ def run_genesis_script(relative_path: str, manual_confirmation: bool = False, pa
         raise ValueError('readback_layer_names must contain 1 to 100 layers')
     if (readback_job_name is None) != (readback_step_name is None):
         raise ValueError('readback_job_name and readback_step_name must be provided together')
+    timeout_s = batch_tools.validate_timeout(timeout_s)
+    python_executable = _resolve_genesis_python(python_executable)
+    command = batch_tools.script_run_command(python_executable, path)
     with _genesis_lock:
         root = _get_root()
         mode = getattr(getattr(root, 'mode', None), 'name', '').lower()
@@ -203,8 +277,14 @@ def run_genesis_script(relative_path: str, manual_confirmation: bool = False, pa
             raise GatewayTransportError('scripts require an active Gateway connection')
         job = getattr(root, 'current_job', '')
         step = getattr(root, 'current_step', '')
-        command = f'script_run,name={str(path).replace(chr(92), "/")},dirmode=global,params={params},env1=JOB={job},env2=STEP={step}'
-        report = {'script_path': str(path), 'sha256': digest, 'job': job, 'step': step, 'params': params, 'started_at': datetime.now(timezone.utc).isoformat()}
+        report = {'script_path': str(path), 'sha256': digest, 'job': job, 'step': step,
+                  'params': params, 'started_at': datetime.now(timezone.utc).isoformat(),
+                  'python_executable': python_executable, 'command': command,
+                  'timeout_s': timeout_s, 'note': _SCRIPT_TIMEOUT_NOTE}
+        if params:
+            report['params_note'] = (
+                'params was recorded but not forwarded: on Genesis 10.05 script_run uses '
+                'params= for the script path, and no verified syntax exists for extra script arguments.')
         report['result'] = _execute_genesis_command(root, 'COM', command)
         if report['result'].get('status') == 10004:
             # Genesis 10.05 returns $gen_csh 10004 "Script exited" both for a
@@ -236,6 +316,169 @@ def run_genesis_script(relative_path: str, manual_confirmation: bool = False, pa
         report['warning'] = 'Gateway status does not prove script data effects; readback results are observations and require task-specific interpretation.'
         report['report'] = _script_workspace.record_report(path.stem, report)
         return report
+
+
+@mcp.tool()
+def bulk_write_features(job_name: str, step_name: str, layer_name: str, features: list[dict[str, Any]],
+                        unit: str = CANONICAL_UNIT, timeout_s: int = 60,
+                        dry_run: bool = False) -> dict[str, Any]:
+    """Write many features with ONE in-process Genesis script and poll its JSON report.
+
+    Every feature is validated with ``feature_write_plan.plan_feature(...,
+    unit=unit)`` and the executor's frozen-command allowlist before anything is
+    written; the first invalid feature rejects the whole batch and no file or
+    command is produced.  ``unit`` is the caller's explicit declaration
+    (``mm`` default or ``inch``, case-insensitive) and the commands stay
+    canonical millimetres.
+
+    The generated script embeds the exact command list plus the
+    display_layer -> work_layer -> affected_layer setup (work_layer fails 131004
+    unless the layer is displayed first), runs every command sequentially
+    inside get.exe (where coordinates are MILLIMETRES), and records
+    ``{'index','command','status','answer'}`` per command in an atomic JSON
+    report.  The trigger is
+    ``script_run,name=<python>,params=<script>,dirmode=global``; a Gateway reply
+    timeout is NOT a failure because the script keeps running, so the report is
+    polled for up to ``timeout_s``.  ``histogram`` is the layer's FEAT_HIST read
+    through INFO after completion, not through a second script.
+
+    ``dry_run=True`` builds the script and returns the plan/paths without
+    triggering.  This tool does not save, close or roll back the Job, and it
+    does not open the Job/Step: the Genesis editor must already be on the
+    Job/Step the caller confirmed with the user.
+    """
+    unit = batch_tools.validate_unit(unit)
+    plan = batch_tools.plan_bulk(features, unit=unit)
+    batch_tools.validate_target(job_name, step_name, layer_name)
+    timeout_s = batch_tools.validate_timeout(timeout_s)
+    if not isinstance(dry_run, bool):
+        raise ValueError('dry_run must be a boolean')
+    python_executable = _resolve_genesis_python()
+    workspace_root = Path(_script_workspace.root)
+    script_path, report_path = batch_tools.bulk_paths(workspace_root, batch_tools.utc_stamp())
+    command = batch_tools.script_run_command(python_executable, script_path)
+    script_text = batch_tools.build_bulk_script(
+        job_name, step_name, layer_name, unit, plan['commands'], report_path,
+        generated_at=datetime.now(timezone.utc).isoformat(),
+        python_executable=python_executable)
+    batch_tools.write_script(script_path, script_text)
+    result: dict[str, Any] = {
+        'ok': False, 'layer': layer_name, 'unit': unit,
+        'commands_total': plan['commands_total'], 'commands_ok': 0, 'commands_failed': 0,
+        'first_failure': None, 'report_path': str(report_path), 'script_path': str(script_path),
+        'waited_s': 0.0, 'timed_out': False,
+        'histogram': {'status': 'not_read', 'reason': 'dry_run' if dry_run else 'not_started'},
+        'dry_run': dry_run, 'executed': False,
+        'python_executable': python_executable, 'command': command,
+        'note': _SCRIPT_TIMEOUT_NOTE,
+    }
+    if dry_run:
+        result.update({
+            'ok': True, 'plan': plan['features'],
+            'warning': 'Dry run: the script and plan were generated and nothing was triggered. '
+                       'Show the exact plan target and commands to the user and obtain explicit '
+                       'confirmation before calling this tool with dry_run=false.',
+        })
+        return result
+    trigger = _trigger_gateway_script(command)
+    result['executed'] = True
+    result['trigger'] = {'command': command, 'status': trigger.get('status'),
+                         'success': trigger.get('success'), 'error': trigger.get('error'),
+                         'transport_lost': bool(trigger.get('transport_lost'))}
+    polled = batch_tools.poll_report(report_path, timeout_s)
+    result['waited_s'] = polled['waited_s']
+    result['timed_out'] = polled['timed_out']
+    if polled['timed_out']:
+        result['ok'] = False
+        result['error'] = polled['error']
+        result['histogram'] = {'status': 'not_read', 'reason': 'timed_out'}
+        result['note'] = _SCRIPT_TIMEOUT_NOTE
+        result['warning'] = ('Do not repeat the batch before reading the layer back: the script may '
+                             'still be running or may have applied part of the command list.')
+        return result
+    result.update(batch_tools.summarize_bulk_report(polled['report'], plan['commands_total']))
+    if result.get('report_error'):
+        result['error'] = result['report_error']
+    try:
+        result['histogram'] = _read_feature_histogram(job_name, step_name, layer_name)
+    except Exception as exc:
+        result['histogram'] = {'status': 'unavailable', 'error': str(exc)}
+    result['warning'] = ('Command statuses come from inside get.exe and do not prove geometry; '
+                         'read the layer back (dump_layer_features / read_layer_features) before '
+                         'relying on the result. No save, close or rollback was performed. The '
+                         'editor must already be on the confirmed Job/Step; this tool does not '
+                         'open it or verify the active group.')
+    return result
+
+
+@mcp.tool()
+def dump_layer_features(job_name: str, step_name: str, layer_name: str, path: str = '',
+                        timeout_s: int = 30) -> dict[str, Any]:
+    """Dump one layer's indexed FEATURES to JSON through an in-process script.
+
+    The generated script runs inside get.exe (millimetres) and calls
+    ``info,out_file=<tmp>,units=mm,args=-t layer -e <job>/<step>/<layer> -d FEATURES -o feat_index``.
+    It writes line/arc/pad/surface/text records with vertices to ``path`` and
+    removes its temporary INFO file; only a summary (counts, bbox) is returned,
+    so raw FEATURES never travel back through MCP.
+
+    ``path`` defaults to ``workspace/reports/features_<job>_<step>_<layer>.json``.
+    An explicit path must end in ``.json`` and resolve inside the repository
+    workspace or ``%TEMP%``; ``..``/symlink escapes, directories, NUL and
+    control characters are refused (the console ``log_path`` policy applied to
+    output).  The trigger is ``script_run,name=<python>,params=<script>,dirmode=global``
+    and a Gateway timeout is not a failure; the JSON file is polled for up to
+    ``timeout_s``.
+    """
+    batch_tools.validate_target(job_name, step_name, layer_name)
+    timeout_s = batch_tools.validate_timeout(timeout_s)
+    python_executable = _resolve_genesis_python()
+    workspace_root = Path(_script_workspace.root)
+    default_output = batch_tools.default_dump_output(workspace_root, job_name, step_name, layer_name)
+    output_path = batch_tools.resolve_output_path(path, workspace_root, default_output.name)
+    script_path, info_file = batch_tools.dump_paths(workspace_root, batch_tools.utc_stamp())
+    command = batch_tools.script_run_command(python_executable, script_path)
+    script_text = batch_tools.build_dump_script(
+        job_name, step_name, layer_name, info_file, output_path,
+        generated_at=datetime.now(timezone.utc).isoformat())
+    batch_tools.write_script(script_path, script_text)
+    trigger = _trigger_gateway_script(command)
+    polled = batch_tools.poll_report(output_path, timeout_s)
+    result: dict[str, Any] = {
+        'ok': False, 'path': str(output_path), 'feature_count': 0,
+        'kinds': {name: 0 for name in batch_tools.KIND_ORDER}, 'bbox': None,
+        'timed_out': polled['timed_out'], 'waited_s': polled['waited_s'],
+        'script_path': str(script_path), 'python_executable': python_executable,
+        'command': command,
+        'trigger': {'command': command, 'status': trigger.get('status'),
+                    'success': trigger.get('success'), 'error': trigger.get('error'),
+                    'transport_lost': bool(trigger.get('transport_lost'))},
+    }
+    if polled['timed_out']:
+        result['error'] = polled['error']
+        result['note'] = _SCRIPT_TIMEOUT_NOTE
+        return result
+    details = batch_tools.summarize_dump(polled['report'])
+    result.update({'ok': details['ok'], 'feature_count': details['feature_count'],
+                   'kinds': details['kinds'], 'bbox': details['bbox'],
+                   'warning_count': details['warning_count'], 'error': details['error'],
+                   'warning': 'Counts and bbox come from the generated parser; unparsed records '
+                              'are kept only in the JSON file. INFO is a read, but it is not an '
+                              'atomic snapshot against concurrent edits.'})
+    return result
+
+
+@mcp.tool()
+def read_batch_report(report_path: str) -> dict[str, Any]:
+    """Read a generated bulk-write or feature-dump JSON report; offline, no Genesis contact.
+
+    Companion to ``bulk_write_features`` and ``dump_layer_features`` for the live
+    fact that a generated script outlives the Gateway reply: after a timeout,
+    read the report later instead of re-running the batch.  The path obeys the
+    same workspace/``%TEMP%`` allowlist as the dump tool; raw feature records are
+    never returned (only counters, bbox and failure fields).
+    """
+    return batch_tools.summarize_report_file(report_path, Path(_script_workspace.root))
 
 
 @mcp.tool()
@@ -1855,10 +2098,19 @@ def get_step_info(job_name: str, step_name: str) -> dict[str, Any]:
 
 
 @mcp.tool()
-def preview_feature_write(job_name: str, step_name: str, layer_name: str, features: list[dict[str, Any]]) -> dict[str, Any]:
-    """Preview only, never write. Ask the user for Job, Step and layer; obtain explicit confirmation of target and shapes before any later write."""
-    from feature_write_plan import plan_feature
+def preview_feature_write(job_name: str, step_name: str, layer_name: str, features: list[dict[str, Any]],
+                          unit: str = CANONICAL_UNIT) -> dict[str, Any]:
+    """Preview only, never write. Ask the user for Job, Step and layer; obtain explicit confirmation of target and shapes before any later write.
 
+    ``unit`` is the caller's explicit declaration of the unit every coordinate,
+    diameter, text size, radius and d_x/d_y in ``features`` is expressed in:
+    'mm' (default for old callers) or 'inch', case-insensitive.  It is never
+    detected.  Values are normalised to canonical millimetres before planning,
+    so the returned commands and every bound are millimetres.
+    """
+    from feature_write_plan import normalize_unit, plan_feature
+
+    unit = normalize_unit(unit)
     for name, value in [('job_name', job_name), ('step_name', step_name), ('layer_name', layer_name)]:
         if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.+-]{1,128}', value):
             raise ValueError(f'{name} contains unsupported characters')
@@ -1871,19 +2123,29 @@ def preview_feature_write(job_name: str, step_name: str, layer_name: str, featur
     plans = []
     total_commands = 0
     for feature in features:
-        commands = plan_feature(feature)
+        commands = plan_feature(feature, unit=unit)
         total_commands += len(commands)
         if total_commands > 10000:
             raise ValueError('feature plan exceeds 10000 commands; split into separately confirmed operations')
         plans.append({'kind': feature['kind'], 'commands': commands})
     return {'job_name': job_name, 'step_name': step_name, 'layer_name': layer_name,
-            'unit': 'mm', 'executed': False, 'features': plans,
-            'warning': 'Preview only; nothing executed. Show this exact plan and obtain explicit confirmation before calling write_bound_feature_plan. Commands affect all affected layers. INFO read-back is required after writing; Genesis version compatibility, arbitrary fonts/symbols, complex contours, multiple layers in live execution, failure recovery and concurrent clients remain operator-visible limitations.'}
+            'unit': unit, 'command_unit': CANONICAL_UNIT, 'executed': False, 'features': plans,
+            'warning': 'Preview only; nothing executed. Show this exact plan and obtain explicit confirmation before calling write_bound_feature_plan. '
+                       f'Feature lengths were declared in {unit} and the commands above are canonical {CANONICAL_UNIT}. Commands affect all affected layers. '
+                       'INFO read-back is required after writing; Genesis version compatibility, arbitrary fonts/symbols, complex contours, multiple layers in live execution, failure recovery and concurrent clients remain operator-visible limitations.'}
 
 
 @mcp.tool()
-def preview_multi_layer_feature_write(job_name: str, step_name: str, layer_names: list[str], features: list[dict[str, Any]]) -> dict[str, Any]:
-    """Preview identical features on the exact affected layer set; never connect or write."""
+def preview_multi_layer_feature_write(job_name: str, step_name: str, layer_names: list[str], features: list[dict[str, Any]],
+                                      unit: str = CANONICAL_UNIT) -> dict[str, Any]:
+    """Preview identical features on the exact affected layer set; never connect or write.
+
+    ``unit`` declares the unit of every length in ``features`` ('mm' default or
+    'inch', case-insensitive); it is echoed back and never detected.
+    """
+    from feature_write_plan import normalize_unit
+
+    unit = normalize_unit(unit)
     if not isinstance(layer_names, list):
         raise ValueError('layer_names must contain 1 to 32 names')
     layer_names = tuple(layer_names)
@@ -1893,7 +2155,7 @@ def preview_multi_layer_feature_write(job_name: str, step_name: str, layer_names
         raise ValueError('layer_names contain unsupported names')
     if len(set(layer_names)) != len(layer_names):
         raise ValueError('layer_names must not contain duplicates')
-    result = preview_feature_write(job_name, step_name, layer_names[0], features)
+    result = preview_feature_write(job_name, step_name, layer_names[0], features, unit=unit)
     result['layer_names'] = list(layer_names)
     result['work_layer'] = layer_names[0]
     result['warning'] += ' Every planned feature would be written to every listed affected layer; confirm the exact set with the user.'
@@ -1905,16 +2167,26 @@ def _canonical_feature_manifest(manifest: dict[str, Any]) -> bytes:
     return json.dumps(manifest, sort_keys=True, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
 
 
-def _build_feature_manifest(pid: int, job_name: str, step_name: str, layer_names: list[str], features: list[dict[str, Any]]) -> dict[str, Any]:
-    """Build a non-authorizing offline manifest from validated inputs."""
+def _build_feature_manifest(pid: int, job_name: str, step_name: str, layer_names: list[str], features: list[dict[str, Any]],
+                            *, unit: str = CANONICAL_UNIT) -> dict[str, Any]:
+    """Build a non-authorizing offline manifest from validated inputs.
+
+    ``unit`` is the caller's declared input unit; the manifest records it
+    (normalised) and its commands stay canonical millimetres.  A preview in
+    inch therefore yields a different digest from the same geometry in mm,
+    even though both command lists are identical.
+    """
+    from feature_write_plan import normalize_unit
+
+    unit = normalize_unit(unit)
     if isinstance(pid, bool) or not isinstance(pid, int) or not 1 <= pid <= 0xFFFFFFFF:
         raise ValueError('pid must be a positive process id')
-    preview = preview_multi_layer_feature_write(job_name, step_name, layer_names, features)
+    preview = preview_multi_layer_feature_write(job_name, step_name, layer_names, features, unit=unit)
     manifest = {
         'schema': 'genesis-feature-write-manifest-v2',
         'pid': pid, 'job_name': job_name, 'step_name': step_name,
         'layer_names': preview['layer_names'], 'work_layer': preview['work_layer'],
-        'unit': 'mm', 'features': preview['features'],
+        'unit': preview['unit'], 'features': preview['features'],
         'setup_commands': [
             f'open_job,job={job_name}',
             f'open_entity,job={job_name},type=step,name={step_name},iconic=no',
@@ -1933,6 +2205,7 @@ def _build_feature_manifest(pid: int, job_name: str, step_name: str, layer_names
             'PID may be reused; process identity, target existence and version are not verified by preview.',
             'Symbol and font existence, arc syntax and geometry compatibility must be verified on the target Genesis version.',
             'Command strings are authoritative; numeric inputs are rounded to 12 significant digits.',
+            'Feature lengths are declared in the manifest unit (mm or inch) and are normalised to canonical mm; the channel input unit is applied once when a command is sent, and is never detected.',
             'The surface is constructed by multiple commands; failure can leave a partial or uncertain result.',
             'Other Genesis clients or manual edits may race with checks; this process lock is not global.',
             'Opening and preparing the editor can change its state even when a write fails; prior editor state is not restored.',
@@ -1944,25 +2217,44 @@ def _build_feature_manifest(pid: int, job_name: str, step_name: str, layer_names
 
 
 @mcp.tool()
-def preview_bound_feature_write(pid: int, job_name: str, step_name: str, layer_names: list[str], features: list[dict[str, Any]]) -> dict[str, Any]:
-    """Prepare a deterministic operation manifest for human review; never authorize or execute it."""
+def preview_bound_feature_write(pid: int, job_name: str, step_name: str, layer_names: list[str], features: list[dict[str, Any]],
+                                unit: str = CANONICAL_UNIT) -> dict[str, Any]:
+    """Prepare a deterministic operation manifest for human review; never authorize or execute it.
+
+    ``unit`` declares the unit of every length in ``features`` ('mm' default or
+    'inch', case-insensitive) and is recorded in the manifest, so a preview
+    must be confirmed with the same unit later.
+    """
     import hashlib
-    manifest = _build_feature_manifest(pid, job_name, step_name, layer_names, features)
+    from feature_write_plan import normalize_unit
+    unit = normalize_unit(unit)
+    manifest = _build_feature_manifest(pid, job_name, step_name, layer_names, features, unit=unit)
     canonical = _canonical_feature_manifest(manifest)
     return {'manifest': manifest, 'sha256': hashlib.sha256(canonical).hexdigest(),
+            'unit': manifest['unit'], 'command_unit': CANONICAL_UNIT,
             'executed': False, 'authorized': False,
-            'warning': 'Preview only; nothing executed. Show this exact manifest and obtain explicit confirmation before calling write_bound_feature_plan. Commands affect all affected layers. INFO read-back is required after writing; version compatibility, arbitrary fonts/symbols, complex contours, failure recovery and concurrent clients remain operator-visible limitations.'}
+            'warning': 'Preview only; nothing executed. Show this exact manifest and obtain explicit confirmation before calling write_bound_feature_plan. '
+                       f'Feature lengths were declared in {manifest["unit"]} and the manifest commands are canonical {CANONICAL_UNIT}. '
+                       'Commands affect all affected layers. INFO read-back is required after writing; version compatibility, arbitrary fonts/symbols, complex contours, failure recovery and concurrent clients remain operator-visible limitations.'}
 
 
 @mcp.tool()
 def write_bound_feature_plan(pid: int, job_name: str, step_name: str, layer_names: list[str], features: list[dict[str, Any]],
-                             reviewed_sha256: str, manual_confirmation: bool) -> dict[str, Any]:
-    """Write a user-reviewed plan after live Gateway/Socket-state/OCR checks."""
+                             reviewed_sha256: str, manual_confirmation: bool,
+                             unit: str = CANONICAL_UNIT) -> dict[str, Any]:
+    """Write a user-reviewed plan after live Gateway/Socket-state/OCR checks.
+
+    ``unit`` must equal the unit that was declared when the reviewed digest was
+    produced: the unit is part of the manifest, so any difference changes the
+    digest and the write is refused before any Genesis call.
+    """
     import hashlib
+    from feature_write_plan import normalize_unit
     from identity_evidence import evaluate_identity_evidence
     if manual_confirmation is not True:
         raise PermissionError('explicit confirmation of the exact displayed plan is required')
-    manifest = _build_feature_manifest(pid, job_name, step_name, layer_names, features)
+    unit = normalize_unit(unit)
+    manifest = _build_feature_manifest(pid, job_name, step_name, layer_names, features, unit=unit)
     canonical = _canonical_feature_manifest(manifest)
     if not isinstance(reviewed_sha256, str) or hashlib.sha256(canonical).hexdigest() != reviewed_sha256:
         raise ValueError('reviewed plan digest does not match current targets and geometry')
@@ -2038,10 +2330,19 @@ def write_bound_feature_plan(pid: int, job_name: str, step_name: str, layer_name
         if before_errors:
             raise RuntimeError(f'pre-write INFO snapshot failed for layers {before_errors}; no feature commands were sent')
         from feature_write_execute import execute_reviewed_with_gate
+
+        def build_manifest(manifest_pid, manifest_job, manifest_step, manifest_layers, manifest_features):
+            # Bind the reviewed unit: the executor rebuilds the manifest to
+            # compare bytes, so it must reproduce the same unit declaration.
+            return _build_feature_manifest(manifest_pid, manifest_job, manifest_step,
+                                           manifest_layers, manifest_features, unit=unit)
+
         result = execute_reviewed_with_gate(root, pid, job_name, step_name, layer_names, features, canonical,
-            group_check, live_evidence, build_manifest=_build_feature_manifest, canonicalize=_canonical_feature_manifest)
+            group_check, live_evidence, build_manifest=build_manifest, canonicalize=_canonical_feature_manifest)
         readback = {}
         result['write_status'] = result.get('status', 'unknown')
+        result['unit'] = unit
+        result['command_unit'] = CANONICAL_UNIT
         try:
             from feature_raw_diff import compare_raw_snapshots
             for layer in layer_names:

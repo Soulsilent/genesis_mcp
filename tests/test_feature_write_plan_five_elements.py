@@ -12,7 +12,7 @@ import math
 import unittest
 
 from feature_write_execute import _validate_feature_commands
-from feature_write_plan import plan_feature
+from feature_write_plan import CANONICAL_UNIT, normalize_unit, plan_feature
 
 
 def _fields(command):
@@ -690,6 +690,95 @@ class ValidationMatrixTests(unittest.TestCase):
         for command in plan_feature(feature):
             self.assertNotIn('\n', command)
             self.assertNotIn('\r', command)
+
+
+class UnitContractTests(unittest.TestCase):
+    """Every length is interpreted in the caller's declared unit, never detected.
+
+    The planner normalises to canonical millimetres before validating, so an
+    inch feature must produce exactly the same commands as the equivalent mm
+    feature and every rule/message below stays millimetre-based.
+    """
+
+    def test_canonical_unit_is_mm(self):
+        self.assertEqual(CANONICAL_UNIT, 'mm')
+        self.assertEqual(normalize_unit('mm'), 'mm')
+        self.assertEqual(normalize_unit('inch'), 'inch')
+        self.assertEqual(normalize_unit('InCh'), 'inch')
+        self.assertEqual(normalize_unit('MM'), 'mm')
+
+    def test_inch_input_matches_the_equivalent_mm_input(self):
+        pairs = [
+            (dict(LINE, start=[1, 0], end=[2, 1]),
+             dict(LINE, start=[25.4, 0], end=[50.8, 25.4])),
+            (dict(PAD, position=[1, 0], d_x=0.5, d_y=-0.25),
+             dict(PAD, position=[25.4, 0], d_x=12.7, d_y=-6.35)),
+            (dict(CIRCLE, position=[0.5, 0.25], diameter_mm=0.8),
+             dict(CIRCLE, position=[12.7, 6.35], diameter_mm=20.32)),
+            (dict(TEXT, position=[1, 0.5], width_mm=0.1, height_mm=0.2),
+             dict(TEXT, position=[25.4, 12.7], width_mm=2.54, height_mm=5.08)),
+            ({'kind': 'surface', 'vertices': [[0, 0], [1, 0], [1, 1], [0, 1]]},
+             {'kind': 'surface', 'vertices': [[0, 0], [25.4, 0], [25.4, 25.4], [0, 25.4]]}),
+            (dict(ARC, start=[1, 0], end=[0, 1], center=[0, 0]),
+             dict(ARC, start=[25.4, 0], end=[0, 25.4], center=[0, 0])),
+        ]
+        for inch_feature, mm_feature in pairs:
+            with self.subTest(kind=inch_feature['kind']):
+                self.assertEqual(plan_feature(inch_feature, unit='inch'),
+                                 plan_feature(mm_feature))
+
+    def test_inch_arc_angle_form_equals_the_equivalent_mm_radius(self):
+        inch = {'kind': 'arc', 'center': [0, 0], 'radius_mm': 1,
+                'start_angle': 0, 'end_angle': 90, 'symbol': 'r1'}
+        mm = dict(inch, radius_mm=25.4)
+        self.assertEqual(plan_feature(inch, unit='inch'), plan_feature(mm))
+
+    def test_default_and_explicit_mm_are_identical(self):
+        for feature in ALL_BASELINE.values():
+            with self.subTest(kind=feature['kind']):
+                self.assertEqual(plan_feature(feature), plan_feature(feature, unit='mm'))
+
+    def test_unit_is_a_keyword_only_declaration(self):
+        with self.assertRaises(TypeError):
+            plan_feature(LINE, 'inch')
+
+    def test_invalid_units_are_rejected(self):
+        for unit in (None, '', 'mil', 'in', 'inch ', 'inches', 'mm ', 25.4, True,
+                     b'mm', ['mm']):
+            with self.subTest(unit=unit), self.assertRaisesRegex(
+                    ValueError, "unit must be 'mm' or 'inch'"):
+                plan_feature(LINE, unit=unit)
+
+    def test_inch_bounds_and_messages_stay_mm_based(self):
+        with self.assertRaisesRegex(ValueError, r'within \+/-2540 mm'):
+            plan_feature(dict(PAD, position=[200, 0]), unit='inch')
+        with self.assertRaisesRegex(ValueError, r'within \+/-2540 mm'):
+            plan_feature(dict(PAD, d_x=100.0001), unit='inch')
+        with self.assertRaisesRegex(ValueError, 'micrometre'):
+            plan_feature(dict(CIRCLE, diameter_mm=0.001), unit='inch')
+
+    def test_unit_independent_fields_are_not_scaled(self):
+        feature = dict(PAD, position=[1, 0], angle=90, mirror='y', n_x=2, n_y=3,
+                       x_scale=1.5, y_scale=0.5, d_x=0.5, symbol='r800')
+        command = plan_feature(feature, unit='inch')[0]
+        for token in ('x=25.4,y=0,', 'symbol=r800', 'angle=90', 'mirror=y',
+                      'nx=2', 'ny=3', 'xscale=1.5', 'yscale=0.5', 'dx=12700'):
+            self.assertIn(token, command)
+
+    def test_float_inch_values_convert_exactly(self):
+        command = plan_feature(dict(PAD, position=[0.1, 0.2]), unit='inch')[0]
+        self.assertIn('x=2.54,y=5.08,', command)
+
+    def test_inch_features_are_not_mutated(self):
+        feature = dict(LINE, start=[1, 0], end=[2, 1])
+        plan_feature(feature, unit='inch')
+        self.assertEqual(feature['start'], [1, 0])
+        self.assertEqual(feature['end'], [2, 1])
+
+    def test_inch_plans_pass_the_mm_executor_grammar(self):
+        for kind, feature in ALL_BASELINE.items():
+            with self.subTest(kind=kind):
+                _validate_feature_commands(kind, plan_feature(feature, unit='inch'))
 
 
 if __name__ == '__main__':

@@ -42,13 +42,104 @@ Limitations:
   cannot mint an approvable sha256 for a plan the executor refuses.
 - Attribute plans are a balanced ``cur_atr_reset`` / ``cur_atr_set,...`` /
   ``add_*`` / ``cur_atr_reset`` block; consumers must accept the whole block.
+- Units are explicit, never detected.  ``plan_feature(feature, unit=...)``
+  interprets every length in the caller-supplied unit and immediately
+  normalises it to :data:`CANONICAL_UNIT` (``mm``): inch is multiplied by
+  exactly 25.4.  Every rule, bound and error message below is therefore
+  millimetre-based, and the returned commands are always millimetres.  A
+  command stream is re-expressed in a channel's numeric input unit only when
+  it is about to be sent (see ``feature_write_execute.CHANNEL_INPUT_UNIT``).
+  ``unit`` is ``'mm'`` or ``'inch'`` (case-insensitive); anything else raises
+  ``ValueError``.  There is no default guess and no alias such as ``mil``.
 """
 import math
 import re
 from fractions import Fraction
 
+#: The unit every internal rule and every emitted command uses.  Public
+#: ``feature`` dicts may be declared in another unit, but they are normalised
+#: to this one before any validation happens.
+CANONICAL_UNIT = 'mm'
+
+#: Exact millimetres in one unit of each accepted caller unit.  ``inch`` is
+#: exactly 25.4 mm, so the conversion is a rational number, not a rounded one.
+#: ``feature_write_execute`` reuses this map for channel conversion.
+UNIT_IN_MM = {'mm': Fraction(1), 'inch': Fraction(127, 5)}
+
+#: Public ``feature`` fields whose value is one length in the caller's unit.
+_LENGTH_FIELDS = ('diameter_mm', 'width_mm', 'height_mm', 'radius_mm', 'd_x', 'd_y')
+#: Public ``feature`` fields whose value is one ``[x, y]`` point.
+_POINT_FIELDS = ('position', 'start', 'end', 'center')
+#: Public ``feature`` fields whose value is a list of ``[x, y]`` points.
+_VERTEX_FIELDS = ('vertices',)
+
 #: Hard cap on one ``add_pad`` array: ``n_x * n_y`` (see the docstring above).
 MAX_PAD_COPIES = 1000
+
+
+def normalize_unit(unit):
+    """Return ``'mm'`` or ``'inch'``; anything else raises ``ValueError``.
+
+    The unit is the caller's explicit declaration.  It is never guessed from
+    a file, a session or a previous call, and no spelling other than ``mm`` or
+    ``inch`` is accepted (case-insensitive only), so ``mil``, ``in`` or ``''``
+    fail instead of being silently reinterpreted.
+    """
+    if not isinstance(unit, str) or unit.lower() not in UNIT_IN_MM:
+        raise ValueError("unit must be 'mm' or 'inch', got %r" % (unit,))
+    return unit.lower()
+
+
+def _converted_length(value, name, unit):
+    """Convert one declared length to canonical millimetres, exactly."""
+    try:
+        valid = not isinstance(value, bool) and isinstance(value, (float, int)) and math.isfinite(value)
+    except OverflowError:
+        valid = False
+    if not valid:
+        raise ValueError(f'{name} must be a finite number')
+    return float(Fraction(str(value)) * UNIT_IN_MM[unit])
+
+
+def _converted_point(value, name, unit):
+    """Convert an ``[x, y]`` point; a bad shape is left for ``_point`` to report."""
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return value
+    return [_converted_length(value[0], name + '.x', unit),
+            _converted_length(value[1], name + '.y', unit)]
+
+
+def _canonical_feature(feature, unit):
+    """Return ``feature`` with every declared length converted to millimetres.
+
+    Only these fields are converted (they all carry millimetres in the public
+    API): ``position``/``start``/``end``/``center`` coordinates, ``vertices``,
+    ``diameter_mm``, ``width_mm``, ``height_mm``, ``radius_mm``, ``d_x`` and
+    ``d_y``.  Unit-independent fields are copied verbatim: ``angle``,
+    ``start_angle``/``end_angle`` (degrees), ``n_x``/``n_y`` (counts),
+    ``x_scale``/``y_scale``/``width_factor`` (ratios), and every non-numeric
+    field (``symbol``, ``text``, ``font``, ``polarity``, ``mirror``,
+    ``direction``, ``attributes``).  A millimetre feature is returned as-is so
+    existing output stays byte-identical.
+    """
+    if unit == CANONICAL_UNIT:
+        return feature
+    converted = dict(feature)
+    for name in _POINT_FIELDS:
+        if name in converted:
+            converted[name] = _converted_point(converted[name], name, unit)
+    for name in _VERTEX_FIELDS:
+        if name in converted:
+            value = converted[name]
+            if isinstance(value, list):
+                converted[name] = [_converted_point(point, f'vertices[{index}]', unit)
+                                   for index, point in enumerate(value)]
+    for name in _LENGTH_FIELDS:
+        if name in converted:
+            value = converted[name]
+            if isinstance(value, (float, int)) and not isinstance(value, bool):
+                converted[name] = _converted_length(value, name, unit)
+    return converted
 
 
 def _contains_control(value):
@@ -277,9 +368,19 @@ def _alias_hint(allowed, unknown):
     return ' (did you mean ' + '/'.join(f"'{target}'" for target in targets) + '?)'
 
 
-def plan_feature(feature):
+def plan_feature(feature, *, unit=CANONICAL_UNIT):
+    """Plan one feature whose lengths are declared in ``unit``.
+
+    ``unit`` is required to be ``'mm'`` or ``'inch'`` (case-insensitive) and
+    defaults to :data:`CANONICAL_UNIT` only for old callers; it is never
+    inferred.  Inch values are converted to millimetres with the exact factor
+    25.4 before any validation, so the returned commands are always in
+    millimetres and every bound/message below is millimetre-based.
+    """
+    unit = normalize_unit(unit)
     if not isinstance(feature, dict):
         raise ValueError('feature must be an object')
+    feature = _canonical_feature(feature, unit)
     kind = feature.get('kind')
     if not isinstance(kind, str) or kind not in _FEATURE_FIELDS:
         raise ValueError('kind must be circle, line, pad, text, surface or arc')

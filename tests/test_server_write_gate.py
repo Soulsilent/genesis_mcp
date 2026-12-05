@@ -14,6 +14,7 @@ boundary is monkeypatched and the integration case writes to a temporary
 from __future__ import annotations
 
 import hashlib
+import inspect
 import os
 import shutil
 import sys
@@ -31,6 +32,9 @@ import server  # noqa: E402
 
 PID = 4242
 FEATURE = {'kind': 'line', 'start': [0, 0], 'end': [1, 1], 'symbol': 'r100'}
+# The same numbers declared as inches, plus the equivalent millimetre geometry.
+FEATURE_INCH = {'kind': 'line', 'start': [0, 0], 'end': [1, 1], 'symbol': 'r100'}
+FEATURE_INCH_MM = {'kind': 'line', 'start': [0, 0], 'end': [25.4, 25.4], 'symbol': 'r100'}
 JOB = 'job'
 STEP = 'step'
 LAYERS = ['top']
@@ -52,8 +56,9 @@ class FakeRoot:
         self.pid = pid
 
 
-def _reviewed_digest(pid=PID, feature=None):
-    manifest = server._build_feature_manifest(pid, JOB, STEP, LAYERS, [feature or FEATURE])
+def _reviewed_digest(pid=PID, feature=None, unit='mm'):
+    manifest = server._build_feature_manifest(pid, JOB, STEP, LAYERS, [feature or FEATURE],
+                                              unit=unit)
     return hashlib.sha256(server._canonical_feature_manifest(manifest)).hexdigest()
 
 
@@ -256,6 +261,108 @@ class ConfiguredPidIntegrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'stub root reached'):
                     server.write_bound_feature_plan(PID, JOB, STEP, LAYERS, [FEATURE],
                                                     _reviewed_digest(), True)
+
+
+class UnitContractToolTests(unittest.TestCase):
+    """The four feature tools take an explicit unit and echo it back.
+
+    The unit is never detected; it is part of the reviewed manifest, so a
+    preview confirmed with another unit cannot pass the digest gate.
+    """
+
+    TOOLS = ('preview_feature_write', 'preview_multi_layer_feature_write',
+             'preview_bound_feature_write', 'write_bound_feature_plan')
+
+    def test_tool_signatures_expose_unit_with_the_mm_default(self):
+        for name in self.TOOLS:
+            with self.subTest(tool=name):
+                parameter = inspect.signature(getattr(server, name)).parameters['unit']
+                self.assertEqual(parameter.default, 'mm')
+
+    def test_preview_interprets_inch_and_returns_mm_commands(self):
+        result = server.preview_feature_write(JOB, STEP, 'top', [FEATURE_INCH], unit='inch')
+        self.assertEqual(result['unit'], 'inch')
+        self.assertEqual(result['command_unit'], 'mm')
+        self.assertEqual(result['features'][0]['commands'],
+                         ['add_line,attributes=no,xs=0,ys=0,xe=25.4,ye=25.4,'
+                          'symbol=r100,polarity=positive'])
+        self.assertIs(result['executed'], False)
+
+    def test_preview_defaults_to_mm_for_old_callers(self):
+        result = server.preview_feature_write(JOB, STEP, 'top', [FEATURE])
+        self.assertEqual(result['unit'], 'mm')
+        self.assertIn('xe=1,ye=1', result['features'][0]['commands'][0])
+
+    def test_units_are_case_insensitive(self):
+        for unit, effective in (('MM', 'mm'), ('Inch', 'inch')):
+            with self.subTest(unit=unit):
+                self.assertEqual(
+                    server.preview_feature_write(JOB, STEP, 'top', [FEATURE], unit=unit)['unit'],
+                    effective)
+
+    def test_multi_layer_preview_echoes_the_unit(self):
+        result = server.preview_multi_layer_feature_write(JOB, STEP, LAYERS,
+                                                          [FEATURE_INCH], unit='inch')
+        self.assertEqual(result['unit'], 'inch')
+        self.assertEqual(result['layer_names'], LAYERS)
+        self.assertIn('xe=25.4', result['features'][0]['commands'][0])
+
+    def test_all_four_tools_reject_mil(self):
+        calls = {
+            'preview_feature_write': lambda unit: server.preview_feature_write(
+                JOB, STEP, 'top', [FEATURE], unit=unit),
+            'preview_multi_layer_feature_write': lambda unit: server.preview_multi_layer_feature_write(
+                JOB, STEP, LAYERS, [FEATURE], unit=unit),
+            'preview_bound_feature_write': lambda unit: server.preview_bound_feature_write(
+                PID, JOB, STEP, LAYERS, [FEATURE], unit=unit),
+            'write_bound_feature_plan': lambda unit: server.write_bound_feature_plan(
+                PID, JOB, STEP, LAYERS, [FEATURE], '0' * 64, True, unit=unit),
+        }
+        root = mock.Mock(side_effect=AssertionError('Genesis must not be reached'))
+        for name, call in calls.items():
+            for unit in ('mil', '', None, 'inch '):
+                with self.subTest(tool=name, unit=unit), \
+                        mock.patch.object(server, '_get_root', root), \
+                        self.assertRaisesRegex(ValueError, "unit must be 'mm' or 'inch'"):
+                    call(unit)
+        root.assert_not_called()
+
+    def test_bound_preview_records_the_unit_in_the_manifest(self):
+        inch = server.preview_bound_feature_write(PID, JOB, STEP, LAYERS,
+                                                  [FEATURE_INCH], unit='inch')
+        mm = server.preview_bound_feature_write(PID, JOB, STEP, LAYERS,
+                                                [FEATURE_INCH_MM])
+        self.assertEqual(inch['unit'], 'inch')
+        self.assertEqual(inch['manifest']['unit'], 'inch')
+        self.assertEqual(mm['manifest']['unit'], 'mm')
+        # Identical geometry and commands, but the declared unit is part of
+        # the manifest, so the reviewed digests differ.
+        self.assertEqual(inch['manifest']['features'], mm['manifest']['features'])
+        self.assertNotEqual(inch['sha256'], mm['sha256'])
+
+    def test_write_refuses_a_manifest_from_another_unit(self):
+        reviewed = server.preview_bound_feature_write(PID, JOB, STEP, LAYERS,
+                                                      [FEATURE_INCH], unit='inch')
+        root = mock.Mock(side_effect=RuntimeError('stub root reached'))
+        with mock.patch.object(server, '_get_root', root), \
+                self.assertRaisesRegex(ValueError, 'reviewed plan digest does not match'):
+            server.write_bound_feature_plan(PID, JOB, STEP, LAYERS, [FEATURE_INCH],
+                                            reviewed['sha256'], True, unit='mm')
+        root.assert_not_called()
+        # The matching unit passes the digest and stops at the PID gate.
+        with mock.patch.object(genesis_setup, 'apply_config',
+                               return_value=dict(SAVED_CONFIG)), \
+                mock.patch.object(server, '_get_root', root), \
+                self.assertRaisesRegex(RuntimeError, 'write PID does not match'):
+            server.write_bound_feature_plan(PID, JOB, STEP, LAYERS, [FEATURE_INCH],
+                                            reviewed['sha256'], True, unit='inch')
+        root.assert_not_called()
+
+    def test_reviewed_digest_helper_records_the_unit(self):
+        self.assertEqual(_reviewed_digest(feature=FEATURE_INCH_MM, unit='mm'),
+                         _reviewed_digest(feature=FEATURE_INCH_MM))
+        self.assertNotEqual(_reviewed_digest(feature=FEATURE_INCH, unit='inch'),
+                            _reviewed_digest(feature=FEATURE_INCH_MM, unit='mm'))
 
 
 if __name__ == '__main__':

@@ -57,7 +57,7 @@ CONSOLE_TOOLS = (
 )
 BRIDGE_TOOLS = ('read_genesis_console_bridge', 'genesis_console_capture_status',
                 'read_genesis_console_auto')
-EXPECTED_TOOL_COUNT = 56
+EXPECTED_TOOL_COUNT = 59
 TEST_LOG_PATH = os.path.join(os.sep + 'logs', 'genesis-console.jsonl')
 
 
@@ -145,7 +145,7 @@ class ToolRegistryTest(unittest.TestCase):
                 # Plain ``def`` keeps ThreadedFastMCP wrapping it in asyncio.to_thread.
                 self.assertFalse(inspect.iscoroutinefunction(function))
 
-    def test_registered_tool_count_is_56_and_includes_the_new_names(self):
+    def test_registered_tool_count_is_59_and_includes_the_new_names(self):
         tools = server.mcp._tool_manager.list_tools()
         names = {tool.name for tool in tools}
         self.assertEqual(len(tools), EXPECTED_TOOL_COUNT)

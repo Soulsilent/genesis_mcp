@@ -14,15 +14,20 @@ No Genesis connection and no live COM/AUX command is sent; the fake root only
 records calls.
 """
 import unittest
+from types import SimpleNamespace
 
 from feature_write_execute import (
+    CHANNEL_INPUT_UNIT,
     WriteFailure,
     _execute_frozen,
     _validate_feature_commands,
     _validate_frozen_manifest,
+    channel_command,
+    channel_input_unit,
+    convert_channel_commands,
     execute,
 )
-from feature_write_plan import plan_feature
+from feature_write_plan import CANONICAL_UNIT, plan_feature
 
 
 class Root:
@@ -99,14 +104,21 @@ FULL_CIRCLE = {'kind': 'arc', 'start': [1, 0], 'end': [1, 0], 'center': [0, 0],
                'symbol': 'r100', 'direction': 'cw'}
 
 
-def _manifest(kind, commands):
+def _manifest(kind, commands, unit='mm'):
     return {'schema': 'genesis-feature-write-manifest-v2', 'pid': 42,
             'job_name': '123', 'step_name': 'edit', 'layer_names': ['top'],
-            'work_layer': 'top', 'unit': 'mm',
+            'work_layer': 'top', 'unit': unit,
             'features': [{'kind': kind, 'commands': list(commands)}],
             'setup_commands': ['open_job,job=123'], 'runtime_checks': [],
             'effects': [], 'save_job': False, 'close_job': False,
             'rollback': False, 'limitations': []}
+
+
+def _gateway_root():
+    """Recorder whose transport claims the live-proven inch input channel."""
+    root = Root()
+    root.mode = SimpleNamespace(name='gateway')
+    return root
 
 
 def _accept(testcase, kind, commands):
@@ -564,6 +576,155 @@ class ExecutorSafetyTests(unittest.TestCase):
                             lambda *args: True)
         self.assertEqual(caught.exception.completed, list(commands[:2]))
         self.assertTrue(caught.exception.may_have_written)
+
+
+class ChannelUnitConversionTests(unittest.TestCase):
+    """A plan is canonical mm; a channel may read the same number differently.
+
+    Live Genesis 10.05: Gateway stores ``xs=5`` as 127 mm while an in-process
+    script stores it as 5 mm, yet ``get_units`` reports mm on both.  The
+    conversion is explicit, applies to coordinates only and runs once.
+    """
+
+    def test_channel_map_declares_gateway_inches_and_defaults_to_mm(self):
+        self.assertEqual(CHANNEL_INPUT_UNIT, {'gateway': 'inch'})
+        self.assertEqual(CANONICAL_UNIT, 'mm')
+        self.assertEqual(channel_input_unit(Root()), 'mm')
+        self.assertEqual(channel_input_unit(
+            SimpleNamespace(mode=SimpleNamespace(name='gateway'))), 'inch')
+        self.assertEqual(channel_input_unit(
+            SimpleNamespace(mode=SimpleNamespace(name='socket'))), 'mm')
+        self.assertEqual(channel_input_unit(SimpleNamespace()), 'mm')
+
+    def test_gateway_conversion_scales_only_coordinate_fields(self):
+        command = ('add_pad,attributes=no,x=25.4,y=-50.8,symbol=r800,polarity=positive,'
+                   'angle=90,mirror=y,nx=2,ny=3,dx=1000,dy=-2500,xscale=1.5,yscale=0.5')
+        self.assertEqual(
+            channel_command(command, command_unit='mm', channel_unit='inch'),
+            'add_pad,attributes=no,x=1.0000000,y=-2.0000000,symbol=r800,polarity=positive,'
+            'angle=90,mirror=y,nx=2,ny=3,dx=1000,dy=-2500,xscale=1.5,yscale=0.5')
+
+    def test_line_and_arc_coordinates_are_scaled(self):
+        line = 'add_line,attributes=no,xs=25.4,ys=0,xe=0,ye=25.4,symbol=r100,polarity=positive'
+        self.assertEqual(
+            channel_command(line, command_unit='mm', channel_unit='inch'),
+            'add_line,attributes=no,xs=1.0000000,ys=0.0000000,xe=0.0000000,ye=1.0000000,'
+            'symbol=r100,polarity=positive')
+        arc = ('add_arc,attributes=no,xs=25.4,ys=0,xe=0,ye=25.4,xc=0,yc=0,symbol=r100,'
+               'polarity=positive,direction=ccw')
+        self.assertEqual(
+            channel_command(arc, command_unit='mm', channel_unit='inch'),
+            'add_arc,attributes=no,xs=1.0000000,ys=0.0000000,xe=0.0000000,ye=1.0000000,'
+            'xc=0.0000000,yc=0.0000000,symbol=r100,polarity=positive,direction=ccw')
+
+    def test_text_coordinates_scale_but_sizes_and_font_do_not(self):
+        commands = plan_feature(dict(TEXT, position=[1, 2]), unit='inch')
+        self.assertIn('x=25.4,y=50.8', commands[0])
+        converted = convert_channel_commands(commands, command_unit='mm',
+                                             channel_unit='inch')[0]
+        self.assertIn('x=1.0000000,y=2.0000000', converted)
+        self.assertIn('x_size=25.4,y_size=50.8', converted)
+        self.assertIn('w_factor=1', converted)
+        self.assertIn('fontname=standard', converted)
+        self.assertIn('text=TEST', converted)
+
+    def test_surface_polygon_coordinates_are_scaled(self):
+        converted = convert_channel_commands(plan_feature(SURFACE, unit='inch'),
+                                             command_unit='mm', channel_unit='inch')
+        self.assertEqual(converted[0], 'add_surf_strt,surf_type=feature')
+        self.assertEqual(converted[1], 'add_surf_poly_strt,x=0.0000000,y=0.0000000')
+        self.assertEqual(converted[2], 'add_surf_poly_seg,x=1.0000000,y=0.0000000')
+        self.assertEqual(converted[-2:], SURFACE_COMMANDS[-2:])
+
+    def test_fixed_seven_decimals_and_never_scientific_notation(self):
+        converted = channel_command(
+            'add_line,attributes=no,xs=1e-06,ys=-1e-09,xe=25.4,ye=2540,symbol=r1,polarity=positive',
+            command_unit='mm', channel_unit='inch')
+        values = dict(pair.split('=', 1) for pair in converted.split(',')[1:])
+        for name in ('xs', 'ys', 'xe', 'ye'):
+            self.assertRegex(values[name], r'^-?\d+\.\d{7}$')
+            self.assertNotIn('e', values[name].lower())
+        self.assertEqual(values['xs'], '0.0000000')
+        self.assertEqual(values['ys'], '0.0000000')  # no negative zero
+        self.assertEqual(values['xe'], '1.0000000')
+        self.assertEqual(values['ye'], '100.0000000')
+
+    def test_mm_channel_is_a_byte_identical_no_op(self):
+        for kind, (feature, expected) in BASELINE.items():
+            with self.subTest(kind=kind):
+                commands = plan_feature(feature)
+                self.assertEqual(convert_channel_commands(commands, command_unit='mm',
+                                                          channel_unit='mm'), expected)
+                self.assertEqual(convert_channel_commands(commands), commands)
+        # A matching unit must not reformat (no 'x=1.0000000' for 'x=1').
+        self.assertIs(channel_command(LINE_COMMAND, command_unit='mm',
+                                      channel_unit='mm'), LINE_COMMAND)
+
+    def test_unknown_conversion_units_are_rejected(self):
+        for kwargs in ({'command_unit': 'mil'}, {'channel_unit': 'in'}, {'command_unit': None}):
+            with self.subTest(**kwargs), self.assertRaisesRegex(ValueError, "unit must be"):
+                convert_channel_commands([LINE_COMMAND], **kwargs)
+
+    def test_executor_applies_the_gateway_conversion_exactly_once(self):
+        commands = tuple(plan_feature(dict(LINE, start=[25.4, 0], end=[0, 25.4])))
+        root = _gateway_root()
+        result = _execute_frozen(root, '123', 'edit', ('top',),
+                                 (('line', commands),), lambda *args: True)
+        expected = ['add_line,attributes=no,xs=1.0000000,ys=0.0000000,xe=0.0000000,'
+                    'ye=1.0000000,symbol=r100,polarity=positive']
+        self.assertEqual(result['commands_completed'], expected)
+        # Applying the conversion twice would yield 1/25.4 = 0.0393701.
+        self.assertNotIn('0.0393701', result['commands_completed'][0])
+        sent = [text for channel, text in root.commands
+                if channel == 'COM' and text.startswith('add_line')]
+        self.assertEqual(sent, expected)
+        self.assertEqual(result['unit'], 'mm')
+        self.assertEqual(result['command_unit'], 'mm')
+        self.assertEqual(result['channel'], 'gateway')
+        self.assertEqual(result['channel_unit'], 'inch')
+
+    def test_executor_skips_conversion_when_plan_and_channel_units_match(self):
+        commands = tuple(plan_feature(dict(LINE, start=[1, 0], end=[0, 1])))
+        root = _gateway_root()
+        result = _execute_frozen(root, '123', 'edit', ('top',),
+                                 (('line', commands),), lambda *args: True,
+                                 command_unit='inch')
+        self.assertEqual(result['commands_completed'], list(commands))
+        self.assertEqual(result['channel_unit'], 'inch')
+
+    def test_inch_declared_plan_round_trips_to_inch_on_the_gateway(self):
+        feature = {'kind': 'line', 'start': [1, 0], 'end': [0, 1], 'symbol': 'r100'}
+        commands = tuple(plan_feature(feature, unit='inch'))
+        root = _gateway_root()
+        result = _execute_frozen(root, '123', 'edit', ('top',),
+                                 (('line', commands),), lambda *args: True)
+        self.assertEqual(result['commands_completed'],
+                         ['add_line,attributes=no,xs=1.0000000,ys=0.0000000,'
+                          'xe=0.0000000,ye=1.0000000,symbol=r100,polarity=positive'])
+
+    def test_mm_plan_on_an_mm_channel_reports_mm(self):
+        _root, result = _accept(self, 'pad', plan_feature(PAD))
+        self.assertEqual(result['unit'], 'mm')
+        self.assertEqual(result['channel_unit'], 'mm')
+        self.assertIsNone(result['channel'])
+
+
+class ManifestUnitTests(unittest.TestCase):
+    """The manifest records the declared unit; commands are always mm."""
+
+    def test_a_declared_inch_unit_is_a_valid_manifest(self):
+        manifest = _manifest('line', [LINE_COMMAND], unit='inch')
+        self.assertIs(_validate_frozen_manifest(manifest), manifest)
+        root = Root()
+        result = _execute_frozen(root, '123', 'edit', ('top',),
+                                 (('line', (LINE_COMMAND,)),), lambda *args: True)
+        self.assertEqual(result['commands_completed'], [LINE_COMMAND])
+
+    def test_unknown_manifest_units_are_rejected(self):
+        for unit in ('mil', '', None, 'MM', 'inch '):
+            with self.subTest(unit=unit), self.assertRaisesRegex(
+                    ValueError, 'invalid manifest unit'):
+                _validate_frozen_manifest(_manifest('line', [LINE_COMMAND], unit=unit))
 
 
 if __name__ == '__main__':

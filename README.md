@@ -108,8 +108,7 @@ MCP 内置了一份 INFO 内定变量目录（数据源：[genesis_info_catalog_
 - **面积计算输出格式**：Genesis 10.05 的 `copper_area` 只在 COMANS 返回总面积，逐层数值写在 out_file（`1st layer copper : 41.369 sq/mm (2%)`），且没有 `Total copper`/`Percentage` 行。原解析假定 COMANS 有两个数值并直接索引，导致 `IndexError`。现按多种输出格式容错解析，缺失项返回 `warnings` 而不是异常；单层暴露面积只在报告中给出总面积，逐层字段会标注未返回。
 - **Job 导出**：`export_job` 只接受**已存在目录**作为 `path`，直接传文件路径返回 112111 “Export directory does not exist or not writable”。`export_job_archive` 现把目标父目录交给 Genesis，再把 `<job>.tgz` 改名为调用方指定的文件名。
 - **脚本执行状态码**：`script_run` 对“正常结束”和“脚本抛异常”都返回 10004（`$gen_csh 10004 Script exited`），状态码本身无法区分成败。`run_genesis_script` 现把该状态标记为 `success: null` + `outcome: script_exited` 并提示用回读确认效果。
-- **已知缺陷：`run_genesis_script` 传反了 `name`/`params`**（2026-11 现场实测）：`script_run` 的 `name=` 是**要运行的程序**，`params=` 才是脚本路径（项目里启动 Socket 的 `run_socket_server` 就是 `name=sys.executable, params=<脚本>`）。当前 `run_genesis_script` 生成的是 `name=<脚本.py>,params=…`，Genesis 直接回 10004 而**脚本根本没有执行**（现场让脚本往 3 个路径写文件，全部未生成）。在修复前，请改用：
-  `run_genesis_com("script_run,name=<python.exe>,dirmode=global,params=<脚本路径>")` —— 现场该写法返回 `status: 0`，脚本正常执行，可写 `workspace`（沙箱只放行工作区），再用 `read_genesis_script` 读回结果。注意：这样启动的脚本进程**继承同一受限令牌**（`EnumProcesses` 只看到 41 个进程、`OpenProcess(get.exe)` 报 WinError 5），所以脚本方式并不能绕过沙箱去读当前 Job/Step。
+- **`script_run` 的参数方向（2026-11 现场实测）**：`name=` 是**要运行的程序**（Python 解释器），`params=` 才是脚本路径；`name=<脚本.py>` 会返回 10004 而脚本根本没有执行。`run_genesis_script` 现生成 `script_run,name=<python.exe>,params=<脚本路径>,dirmode=global`，`python_executable` 默认取配置里的 `genesis_python`，否则用 `C:/Python/Python38/python.exe`；`timeout_s` 记录调用方声明的等待预算。脚本在 get.exe 进程内执行，坐标单位是 **mm**；脚本内任何非法 COM 会让整次调用返回 8007（`Field does not exist`）；Gateway 超时不代表失败，脚本通常仍在跑，必须用 INFO/FEATURES 回读确认。**注意**：这样启动的脚本进程继承启动方令牌，不能据此绕过沙箱去读当前 Job/Step。
 
 现场（Genesis 10.05、受限子进程）`configure_genesis` 约 0.1 秒完成，Socket 也可在同一 PID 上用 Gateway 启动的 `script_run` 读取同一条 INFO。
 
@@ -118,6 +117,12 @@ INFO 的 `mm` 和 `inch` 会显式传给命令；空字符串省略单位参数�
 `query_step_geometry(job_name, step_name, layer_names=None, unit='mm')` 可一次返回指定或自动发现的全部 Step 图层分析；每层包含原始 FEATURES、圆/线/弧计数、文本和铜皮记录、摘要及解析警告。该读取直接使用当前 Genesis 会话，不需要 PID；读取按层执行，不是跨层原子快照。
 
 `compare_single_primitive_readback(before, after, unit)` 是离线只读比较工具：在有限的无属性单行 L/P/A 快照中，仅当观察到恰好一条原始记录新增且无删除时报告 `single_addition_observed`。它不匹配期望坐标、不证明完整快照、几何等价、来源或用户授权；文本、铜皮、属性、并发编辑和不支持记录会返回不确定。
+
+### 批量写入、几何导出与报告回读
+
+长批量操作不再逐条调用 MCP：`bulk_write_features(job_name, step_name, layer_name, features, unit='mm', timeout_s=60, dry_run=False)` 先用 `plan_feature(..., unit=unit)` 和执行器白名单校验全部图形（任一非法则整批拒绝，不产生部分写入），再生成一个 `workspace/scripts/draft/_bulk_write_<utcstamp>.py`；脚本内按 `display_layer → work_layer → affected_layer` 顺序准备目标层（未显示层直接设工作层会 131004），逐条执行并写 `workspace/reports/bulk_write_<utcstamp>.json`。调用方每 250 ms 轮询报告，**Gateway 超时不算失败**；返回 `commands_total/commands_ok/commands_failed/first_failure/histogram/waited_s/timed_out`，其中 `histogram` 是完成后经 INFO 读取的 `FEAT_HIST`（不是第二个脚本）。`dry_run=true` 只生成计划与脚本，不触发。
+
+`dump_layer_features(job_name, step_name, layer_name, path='', timeout_s=30)` 由生成脚本在 get.exe 内执行 `info,out_file=<tmp>,units=mm,args=-t layer -e <job>/<step>/<layer> -d FEATURES -o feat_index`，把线/弧/焊盘/铜皮（含顶点）/文字记录写入 JSON（默认 `workspace/reports/features_<job>_<step>_<layer>.json`），只返回数量、种类和 bbox，原始记录不进入对话上下文。显式路径必须以 `.json` 结尾且位于仓库 workspace 或 `%TEMP%` 内（沿用控制台 `log_path` 策略，拒绝 `..`、目录、NUL/控制字符）。`read_batch_report(report_path)` 离线读取上述任一报告（不连接 Genesis、不返回原始记录），用于超时后补读结果，而不是重跑整批。
 
 ### Genesis 控制台 / CMD 回显监控（只读）
 

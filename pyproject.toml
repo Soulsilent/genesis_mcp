@@ -1,10 +1,10 @@
-[build-system]
+﻿[build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "genesis-cam-mcp"
-version = "1.2.1"
+version = "1.3.0"
 description = "MCP adapter for the bundled Genesis CAM Python interface"
 readme = "README.md"
 requires-python = ">=3.10"

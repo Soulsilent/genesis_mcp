@@ -3,12 +3,22 @@
 Caller must acquire the Genesis process lock, obtain human authorization, and
 independently verify the PID, job, step and group. This module never saves or
 closes jobs and cannot restore the user's editor state.
+
+Unit contract: a frozen plan is always expressed in
+``feature_write_plan.CANONICAL_UNIT`` (millimetres).  A channel may apply a
+different numeric input unit to the same COM argument (live-proven on Genesis
+10.05: Gateway reads ``xs=5`` as 5 inches and stores 127 mm while the
+in-process script reads the same argument as 5 mm, although ``get_units``
+reports ``mm`` on both).  The conversion happens exactly once, at the single
+place in :func:`_execute_frozen` where a plan command becomes COM text, and is
+skipped when the plan unit already equals the channel unit.
 """
 from __future__ import annotations
 
 import math
 import re
-from feature_write_plan import plan_feature
+from fractions import Fraction
+from feature_write_plan import CANONICAL_UNIT, UNIT_IN_MM, normalize_unit, plan_feature
 
 
 class WriteFailure(RuntimeError):
@@ -79,6 +89,98 @@ _NUMBER_RE = re.compile(r'-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][-+]?\d+)?')
 _COUNT_RE = re.compile(r'[1-9]\d{0,4}')
 _TOKEN_RE = re.compile(r'[A-Za-z0-9_.+-]{1,128}')
 _ATTRIBUTE_NAME_RE = re.compile(r'[A-Za-z0-9_.+-]{1,128}')
+
+#: Numeric input unit that each channel applies to a COM argument, which is
+#: NOT the unit ``get_units`` reports.  Live Genesis 10.05: Gateway stores
+#: ``xs=5`` as 127 mm (input read as inches) while an in-process script
+#: (Socket/PIPE) stores the same argument as 5 mm (input read as millimetres).
+#: Any channel absent here defaults to :data:`CANONICAL_UNIT`.  This table is
+#: the only place a channel's unit may be declared; it is never detected by
+#: probing Genesis, and no automatic unit sniffing is performed.
+CHANNEL_INPUT_UNIT = {'gateway': 'inch'}
+
+#: COM fields that carry a millimetre coordinate and are therefore rewritten
+#: when a command stream is converted to another channel unit.  Everything
+#: else -- including ``dx``/``dy`` (already integer micrometres), ``symbol``,
+#: ``angle``, ``direction``, ``nx``/``ny``, ``xscale``/``yscale``, text sizes
+#: and ratios -- is unit-independent and copied byte-for-byte.
+_COORDINATE_FIELDS = frozenset(('x', 'y', 'xs', 'ys', 'xe', 'ye', 'xc', 'yc'))
+
+
+def channel_name(root):
+    """Return the lower-case transport name of ``root`` (``gateway``/``socket``)."""
+    mode = getattr(getattr(root, 'mode', None), 'name', '')
+    return mode.lower() if isinstance(mode, str) else ''
+
+
+def channel_input_unit(root):
+    """Return the numeric input unit of the channel behind ``root``.
+
+    Unlisted channels default to :data:`CANONICAL_UNIT`; a missing ``mode``
+    attribute therefore means millimetres, which keeps mock roots and the
+    in-process path byte-identical.
+    """
+    return CHANNEL_INPUT_UNIT.get(channel_name(root), CANONICAL_UNIT)
+
+
+def _scaled_text(value, factor):
+    """Scale one decimal coordinate and return fixed 7-decimal text."""
+    try:
+        number = Fraction(value)
+    except (ValueError, ZeroDivisionError):
+        raise ValueError('coordinate %r is not a plain decimal number' % (value,))
+    text = format(float(number * factor), '.7f')
+    if text.startswith('-') and float(text) == 0.0:
+        text = text[1:]
+    return text
+
+
+def _converted_command(command, factor):
+    """Rewrite only the known coordinate fields of one command."""
+    head, separator, rest = command.partition(',')
+    if not separator:
+        return command
+    rewritten = []
+    changed = False
+    for part in rest.split(','):
+        key, equals, value = part.partition('=')
+        if equals and key in _COORDINATE_FIELDS:
+            rewritten.append(key + '=' + _scaled_text(value, factor))
+            changed = True
+        else:
+            rewritten.append(part)
+    return head + ',' + ','.join(rewritten) if changed else command
+
+
+def channel_command(command, *, command_unit=CANONICAL_UNIT, channel_unit=CANONICAL_UNIT):
+    """Return one command re-expressed in ``channel_unit``.
+
+    Only ``x``, ``y``, ``xs``, ``ys``, ``xe``, ``ye``, ``xc`` and ``yc`` are
+    scaled (mm -> channel unit, e.g. ``/25.4`` for inches) and formatted with
+    exactly seven decimals, never scientific notation.  ``dx``/``dy`` are
+    integer micrometres and are deliberately untouched, as are ``symbol``,
+    ``angle``, ``direction``, ``polarity``, ``attributes``, ``mirror``,
+    ``nx``/``ny``, ``xscale``/``yscale``, ``w_factor`` and the text sizes
+    ``x_size``/``y_size``/``bar_height``/``bar_width``, which carry no length
+    in the caller's unit.  When the units match the command is returned
+    unchanged.
+    """
+    command_unit = normalize_unit(command_unit)
+    channel_unit = normalize_unit(channel_unit)
+    if command_unit == channel_unit:
+        return command
+    return _converted_command(command, UNIT_IN_MM[command_unit] / UNIT_IN_MM[channel_unit])
+
+
+def convert_channel_commands(commands, *, command_unit=CANONICAL_UNIT, channel_unit=CANONICAL_UNIT):
+    """Return ``commands`` re-expressed in ``channel_unit``; see :func:`channel_command`.
+
+    The caller must apply this exactly once, where a plan becomes COM text.
+    Re-applying it would divide the coordinates a second time, so it is only
+    called from :func:`_execute_frozen`.
+    """
+    return [channel_command(command, command_unit=command_unit, channel_unit=channel_unit)
+            for command in commands]
 
 
 def _contains_control(value):
@@ -382,8 +484,10 @@ def _validate_frozen_manifest(manifest):
         raise ValueError('invalid manifest layer_names')
     if any(not isinstance(layer, str) or not re.fullmatch(r'[A-Za-z0-9_.+-]{1,128}', layer) for layer in layers):
         raise ValueError('invalid manifest layer_names')
-    if manifest.get('unit') != 'mm' or manifest.get('work_layer') != layers[0]:
-        raise ValueError('invalid manifest unit or work layer')
+    if manifest.get('unit') not in (CANONICAL_UNIT, 'inch'):
+        raise ValueError('invalid manifest unit')
+    if manifest.get('work_layer') != layers[0]:
+        raise ValueError('invalid manifest work layer')
     for key in ('runtime_checks', 'effects', 'limitations'):
         if not isinstance(manifest.get(key), list) or any(not isinstance(value, str) for value in manifest[key]):
             raise ValueError(f'invalid manifest {key}')
@@ -427,7 +531,12 @@ def freeze_reviewed_operation(reviewed_bytes, pid, job, step, layers, features, 
 
 
 def execute_reviewed(root, pid, job, step, layers, features, reviewed_bytes, verify_group, *, build_manifest, canonicalize):
-    """Execute a rebuilt reviewed plan in the local Genesis IDE session."""
+    """Execute a rebuilt reviewed plan in the local Genesis IDE session.
+
+    The manifest's ``unit`` records the caller's declared input unit
+    (``mm``/``inch``), but every frozen command is already canonical mm; the
+    channel input unit is applied once, inside :func:`_execute_frozen`.
+    """
     frozen_job, frozen_step, frozen_layers, plans, setup = freeze_reviewed_operation(
         reviewed_bytes, pid, job, step, layers, features,
         build_manifest=build_manifest, canonicalize=canonicalize)
@@ -473,8 +582,14 @@ def _plan_for_tests(root, job, step, layers, features, verify_group):
     return _execute_frozen(root, job, step, layers, plans, verify_group)
 
 
-def _execute_frozen(root, job, step, layers, plans, verify_group, reviewed_setup=None):
-    """Execute an already validated frozen plan; caller owns authorization and locking."""
+def _execute_frozen(root, job, step, layers, plans, verify_group, reviewed_setup=None, *, command_unit=CANONICAL_UNIT):
+    """Execute an already validated frozen plan; caller owns authorization and locking.
+
+    ``plans`` are in ``command_unit`` (default canonical mm).  They are
+    validated in that unit and converted to the channel's numeric input unit
+    exactly once, before the first Genesis call, so a conversion failure can
+    never interrupt a partially written operation.
+    """
     for name, value in [('job', job), ('step', step)]:
         if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.+-]{1,128}', value):
             raise ValueError(f'invalid {name}')
@@ -484,6 +599,8 @@ def _execute_frozen(root, job, step, layers, plans, verify_group, reviewed_setup
         raise ValueError('frozen layer names must be valid and unique')
     if not isinstance(plans, tuple) or not 1 <= len(plans) <= 100:
         raise ValueError('frozen plans must contain 1 to 100 features')
+    command_unit = normalize_unit(command_unit)
+    channel_unit = channel_input_unit(root)
     command_total = 0
     for kind, commands in plans:
         if not isinstance(kind, str) or kind not in _FEATURE_KINDS or not isinstance(commands, tuple) or not commands:
@@ -492,6 +609,12 @@ def _execute_frozen(root, job, step, layers, plans, verify_group, reviewed_setup
         command_total += len(commands)
     if command_total > 10000:
         raise ValueError('frozen plan exceeds command limit')
+    # Single unit-conversion point: canonical plan -> channel COM text.  Doing
+    # it before any Genesis call keeps a conversion error from leaving a
+    # partially written feature, and every command is converted exactly once.
+    sent_plans = tuple((kind, tuple(channel_command(text, command_unit=command_unit, channel_unit=channel_unit)
+                                    for text in commands))
+                       for kind, commands in plans)
     expected_setup = (f'open_job,job={job}', f'open_entity,job={job},type=step,name={step},iconic=no',
                       *(f'display_layer,name={layer},display=yes,number={index}' for index, layer in enumerate(layers, 1)),
                       f'work_layer,name={layers[0]}', 'affected_layer,mode=all,affected=no',
@@ -550,6 +673,9 @@ def _execute_frozen(root, job, step, layers, plans, verify_group, reviewed_setup
         scoped('affected_layer,mode=all,affected=no')
         for layer in layers:
             scoped(f'affected_layer,name={layer},mode=single,affected=yes')
+        # Pin the editor/reporting unit to mm.  This is independent of the
+        # channel's numeric input unit (CHANNEL_INPUT_UNIT): get_units reports
+        # mm on both channels even when the Gateway reads arguments as inches.
         scoped('units,type=mm')
         phase = 'verify_context'
         def check_context():
@@ -567,7 +693,7 @@ def _execute_frozen(root, job, step, layers, plans, verify_group, reviewed_setup
                 raise RuntimeError('editor group or affected-layer context changed')
         check_context()
         phase = 'write'
-        for index, (kind, commands) in enumerate(plans):
+        for index, (kind, commands) in enumerate(sent_plans):
             active_feature = index
             for text in commands:
                 check_context()
@@ -579,12 +705,14 @@ def _execute_frozen(root, job, step, layers, plans, verify_group, reviewed_setup
             completed_features += 1
             active_feature = None
         expected_records = []
-        for _kind, _commands in plans:
+        for _kind, _commands in sent_plans:
             expected_records.extend(_commands)
         return {'status': 'sent', 'commands_completed': done, 'group': group,
                 'expected_commands_not_info_records': expected_records,
                 'features_completed': completed_features,
-                'job': job, 'step': step, 'layers': list(layers), 'unit': 'mm',
+                'job': job, 'step': step, 'layers': list(layers),
+                'unit': CANONICAL_UNIT, 'command_unit': command_unit,
+                'channel': channel_name(root) or None, 'channel_unit': channel_unit,
                 'may_have_changed_context': changed_context,
                 'warning': 'Commands acknowledged; geometric read-back not performed; no save or rollback.'}
     except Exception as exc:
