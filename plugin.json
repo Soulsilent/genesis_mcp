@@ -1,12 +1,12 @@
 {
   "$schema": "https://agentplugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "genesis-cam-mcp",
-  "version": "0.2.0",
-  "description": "Connect OpenHands to a local Genesis CAM installation.",
+  "version": "1.2.0",
+  "description": "MCP adapter for a local Genesis CAM installation: job/step/layer inspection, INFO data categories, the Genesis console command-echo stream (direct or high-integrity log bridge), and five-element feature writing (pad, line, surface, arc, text) behind an explicit confirmation gate.",
   "author": {
     "name": "Soulsilent"
   },
   "repository": "https://github.com/Soulsilent/genesis_mcp",
   "license": "MIT",
-  "keywords": ["genesis", "cam", "mcp"]
+  "keywords": ["genesis", "cam", "mcp", "pcb", "console-monitor", "feature-write"]
 }

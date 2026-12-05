@@ -44,21 +44,22 @@ class ThreadedFastMCP(FastMCP):
 
 
 INFO_INSTRUCTIONS = (
-    'Genesis CAM 使用说明（INFO 内定变量）：\n'
-    '1) 查询 Genesis 数据库统一走 INFO：run_genesis_info("args")，args 形如 '
-    '"-t layer -e <job>/<step>/<layer> -d TOOL"；不要带 "COM info," 前缀。\n'
-    '2) INFO 输出是 shell 变量 set g<类别><参数> = 值或数组，例如 -t layer -d TOOL 会得到 '
-    'gTOOLnum、gTOOLdrill_size 等一组平行数组。\n'
-    '3) 不确定实体/数据类别/参数时，先查 info_catalog（离线、不连接 Genesis）：'
-    'query 可搜索中文说明或变量名（如 "钻头尺寸"、"gTOOLdrill_size"）；'
-    'entity 列出该实体全部数据类别、参数、选项、示例 args；'
-    'entity + data_type 查看单个类别的参数、选项与将生成的变量。'
-    '目录整理自《GENESIS2000 内定变量》2008 版，只作提示：Genesis 10.05 可能有更多字段，'
-    '目录未命中不代表命令无效，仍可直接试探。\n'
-    '4) 只读流程：list_jobs → get_step_info(job, step) → 选层 → run_genesis_info。'
-    '几何内容用 read_layer_features / analyze_layer_features / query_step_geometry，'
-    '避免直接拉全量 FEATURES。check 类查询需要 -o action=<序号>，序号来自 -d CHECKS_LIST。\n'
-    '5) 任何写入（图形、COM/AUX 修改、脚本执行）都必须先由用户明确确认 Job、Step、图层。'
+    'Genesis CAM usage notes (INFO data categories):\n'
+    '1) Query the Genesis database through INFO: run_genesis_info("args") with args such as '
+    '"-t layer -e <job>/<step>/<layer> -d TOOL"; never prefix the args with "COM info,".\n'
+    '2) INFO output is shell variable assignments, set g<category><param> = value or array; '
+    'e.g. -t layer -d TOOL returns parallel arrays such as gTOOLnum and gTOOLdrill_size.\n'
+    '3) When unsure about an entity, data category or parameter, query info_catalog first '
+    '(offline, no Genesis connection): query searches descriptions or variable names; '
+    'entity lists every data category, parameter, option and example args for that entity; '
+    'entity + data_type inspects one category and the variables it produces. The catalog is '
+    'a hint set, not a whitelist: Genesis 10.05 may expose more fields, and a catalog miss '
+    'does not mean the command is invalid.\n'
+    '4) Read-only flow: list_jobs -> get_step_info(job, step) -> pick a layer -> run_genesis_info. '
+    'Use read_layer_features / analyze_layer_features / query_step_geometry for geometry and '
+    'avoid pulling full FEATURES; check queries need -o action=<n> taken from -d CHECKS_LIST.\n'
+    '5) Any write (geometry, COM/AUX change, script execution) requires the user to confirm '
+    'Job, Step and layer first.'
 )
 
 mcp = ThreadedFastMCP("Genesis CAM", instructions=INFO_INSTRUCTIONS)
@@ -1160,22 +1161,28 @@ def _catalog_annotation(validation: dict[str, Any]) -> dict[str, Any] | None:
 
 
 @mcp.tool()
-def info_catalog(query: str = '', entity: str = '', data_type: str = '') -> dict[str, Any]:
+def info_catalog(query: str = '', entity: str = '', data_type: str = '', lang: str = 'en') -> dict[str, Any]:
     """查询 Genesis INFO 目录（离线，不连接 Genesis）。
 
     用来回答"某个实体/数据类别是什么、参数与选项有哪些、会得到哪些 gVAR 变量、
     args 该怎么写"。三种用法：
-    - info_catalog(query="钻头尺寸") / query="gTOOLdrill_size"：按中文说明或变量名搜索；
+    - info_catalog(query="钻头尺寸") / query="gTOOLdrill_size"：按说明或变量名搜索；
     - info_catalog(entity="layer")：列出该实体全部数据类别、参数、选项与示例；
     - info_catalog(entity="layer", data_type="TOOL")：查看单个类别。
-    数据整理自《GENESIS2000 内定变量》(2008)，仅作提示：Genesis 10.05 可能有更多字段，
-    目录未命中不代表命令无效。
+    lang='en'（默认）返回英文，'zh' 返回中文，'both' 返回中英对照；搜索在所有模式下
+    都同时匹配中英文说明。目录只作提示：Genesis 10.05 可能有更多字段，未命中不代表
+    命令无效。
     """
     if not isinstance(query, str) or not isinstance(entity, str) or not isinstance(data_type, str):
         raise ValueError('query/entity/data_type must be strings')
+    if not isinstance(lang, str):
+        raise ValueError("lang must be 'en', 'zh' or 'both'")
     if len(query) > 256 or len(entity) > 64 or len(data_type) > 64:
         raise ValueError('catalog query is too long')
-    return gen_info.catalog_payload(query.strip(), entity.strip(), data_type.strip())
+    lang_value = lang.strip().lower()
+    if lang_value not in ('en', 'zh', 'both'):
+        raise ValueError("lang must be 'en', 'zh' or 'both'")
+    return gen_info.info_catalog(query.strip(), entity.strip(), data_type.strip(), lang=lang_value)
 
 
 @mcp.tool()

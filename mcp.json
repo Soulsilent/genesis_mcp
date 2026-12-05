@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "genesis-cam": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "${PLUGIN_ROOT}",
+        "genesis-cam-mcp"
+      ]
+    }
+  }
+}
